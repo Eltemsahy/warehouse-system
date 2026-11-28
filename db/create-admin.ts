@@ -1,11 +1,12 @@
 // Creates the first administrator: an account that holds the ADMIN role. Run `npm run migrate` first.
 //            npm run create-admin -- --username admin --display-name "Site Administrator" [--email a@b.test]
-//      The password is asked for twice without echoing it. For scripts, set WMS_ADMIN_PASSWORD instead
+//        The password is asked for twice without echoing it. For scripts, set WMS_ADMIN_PASSWORD instead
 // (never put a password on the command line: it ends up in the shell history).
 // Refuses to touch an existing username. Allowed in production: that is where it is needed.
 import "dotenv/config";
 import { parseArgs } from "node:util";
 import pg from "pg";
+import { PgAuditTrail } from "../shared/audit/index.js";
 import {
   ADMIN_ROLE,
   createIdentityModule,
@@ -90,6 +91,14 @@ try {
       `the account "${created.value.username}" was created but could not be made an administrator: ${granted.error.message}`,
     );
   }
+  await new PgAuditTrail(pool).record({
+    actorId: null, // nobody is signed in: this is the very first account
+    correlationId: null,
+    action: "cli create-admin",
+    entity: "users",
+    entityId: created.value.id,
+    details: { username: created.value.username },
+  });
   console.log(`created the administrator "${created.value.username}" (${created.value.id})`);
 } catch (e) {
   console.error("could not create the administrator:", e instanceof Error ? e.message : e);
