@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, RuleViolationError, type LocationsError } from "../domain/errors.js";
 import {
@@ -149,7 +150,9 @@ export class LocationService {
       capacity: refs.value.capacity,
       storageClasses: refs.value.storageClasses,
     };
-    return attempt(() => this.repo.updateLocation(next, i.version));
+    return attempt(() =>
+      this.repo.updateLocation({ ...next, updatedBy: currentActor() }, i.version),
+    );
   }
 
   /** Checks the zone, type, capacity and storage classes, and turns codes into references. */

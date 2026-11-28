@@ -29,8 +29,9 @@ export class PgStockLedger implements StockLedger {
       for (const m of ordered) {
         await client.query(
           `INSERT INTO inventory.stock_movements
-             (id, warehouse_id, sku, location_id, quantity_delta, type, reason, reference_id, occurred_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+             (id, warehouse_id, sku, location_id, quantity_delta, type, reason, reference_id, occurred_at,
+              created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
           [
             m.id,
             m.warehouseId,
@@ -41,6 +42,7 @@ export class PgStockLedger implements StockLedger {
             m.reason ?? null,
             m.referenceId ?? null,
             m.occurredAt,
+            m.createdBy ?? null,
           ],
         );
         // Update first: the CHECK (quantity >= 0) is then evaluated on the RESULTING balance.

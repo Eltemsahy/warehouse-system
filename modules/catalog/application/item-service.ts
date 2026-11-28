@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, type CatalogError } from "../domain/errors.js";
 import type { Item, ItemStatus, ItemUom, Uom } from "../domain/model.js";
@@ -195,6 +196,7 @@ export class ItemService {
       this.repo.updateItem(
         {
           ...current,
+          updatedBy: currentActor(),
           description: i.description?.trim() ?? current.description,
           categoryId,
           status: i.status ?? current.status,
@@ -246,6 +248,7 @@ export class ItemService {
       this.repo.updateItemUom(
         {
           ...current,
+          updatedBy: currentActor(),
           qtyInBase: qty,
           length: i.length === undefined ? current.length : i.length,
           width: i.width === undefined ? current.width : i.width,

@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, type CatalogError } from "../domain/errors.js";
 import type { ItemCategory } from "../domain/model.js";
@@ -57,7 +58,10 @@ export class CategoryService {
     if (problem) return violation(problem);
 
     const updated = await attempt(() =>
-      this.repo.updateCategory({ ...current, name: i.name.trim() }, i.version),
+      this.repo.updateCategory(
+        { ...current, name: i.name.trim(), updatedBy: currentActor() },
+        i.version,
+      ),
     );
     if (!updated.ok) return updated;
     const parent = updated.value.parentId

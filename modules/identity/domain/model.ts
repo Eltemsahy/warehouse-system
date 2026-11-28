@@ -120,6 +120,7 @@ export const PERMISSIONS: readonly Permission[] = [
   "inventory.read",
   "inventory.adjust",
   "inventory.transfer",
+  "audit.read",
 ].map(permission);
 
 const role = (

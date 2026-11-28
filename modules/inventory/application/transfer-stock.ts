@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { InsufficientStockError } from "../domain/errors.js";
 import { createMovement } from "../domain/stock-movement.js";
@@ -36,6 +37,7 @@ export class TransferStock {
       await this.ledger.append(
         [
           createMovement({
+            createdBy: currentActor(),
             warehouseId: i.warehouseId,
             sku: i.sku,
             locationId: i.from,
@@ -44,6 +46,7 @@ export class TransferStock {
             referenceId: transferId,
           }),
           createMovement({
+            createdBy: currentActor(),
             warehouseId: i.warehouseId,
             sku: i.sku,
             locationId: i.to,

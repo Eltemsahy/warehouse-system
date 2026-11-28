@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, type IdentityError } from "../domain/errors.js";
 import {
@@ -107,7 +108,9 @@ export class UserService {
     if (next.status === "DISABLED" && (await isLastActiveAdmin(this.repo, current))) {
       return violation("the last active administrator cannot be disabled");
     }
-    const updated = await attempt(() => this.repo.updateUser(next, i.version));
+    const updated = await attempt(() =>
+      this.repo.updateUser({ ...next, updatedBy: currentActor() }, i.version),
+    );
     if (updated.ok && current.status !== "DISABLED" && next.status === "DISABLED") {
       // Re-enabling the account later must not bring old sessions back to life.
       await this.sessions?.revokeUserSessions(id, new Date());

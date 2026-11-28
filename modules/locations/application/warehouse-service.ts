@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, type LocationsError } from "../domain/errors.js";
 import type { Warehouse, WarehouseStatus } from "../domain/model.js";
@@ -79,6 +80,8 @@ export class WarehouseService {
       (WAREHOUSE_STATUSES.includes(next.status) ? undefined : `unknown status "${next.status}"`);
     if (problem) return violation(problem);
 
-    return attempt(() => this.repo.updateWarehouse(next, i.version));
+    return attempt(() =>
+      this.repo.updateWarehouse({ ...next, updatedBy: currentActor() }, i.version),
+    );
   }
 }

@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, ok, type Result } from "../../../shared/kernel/index.js";
 import { IdentityError, RuleViolationError } from "../domain/errors.js";
 import type { IdentityRepository } from "./ports.js";
@@ -24,7 +25,7 @@ export async function attempt<T>(fn: () => Promise<T>): Promise<Result<T, Identi
 export const violation = (message: string) => err(new RuleViolationError(message));
 
 /** Audit fields for a new row. The repository overwrites the timestamps with its own clock. */
-export function newAudit(createdBy: string | null = null): Audited {
+export function newAudit(createdBy: string | null = currentActor()): Audited {
   const now = new Date();
   return { createdAt: now, updatedAt: now, createdBy, updatedBy: null, version: 1 };
 }

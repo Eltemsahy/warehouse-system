@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, type CatalogError } from "../domain/errors.js";
 import {
@@ -52,7 +53,7 @@ export class BarcodeService {
         barcode: i.barcode,
         type,
         createdAt: new Date(),
-        createdBy: null,
+        createdBy: currentActor(),
       }),
     );
     return added.ok

@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
 import { NotFoundError, type LocationsError } from "../domain/errors.js";
 import { ZONE_TYPES, type Zone, type ZoneType } from "../domain/model.js";
@@ -57,6 +58,6 @@ export class ZoneService {
     };
     if (!ZONE_TYPES.includes(next.type)) return violation(`unknown zone type "${next.type}"`);
 
-    return attempt(() => this.repo.updateZone(next, i.version));
+    return attempt(() => this.repo.updateZone({ ...next, updatedBy: currentActor() }, i.version));
   }
 }

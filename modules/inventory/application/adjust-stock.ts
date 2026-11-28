@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, ok, type Result } from "../../../shared/kernel/index.js";
 import { InsufficientStockError } from "../domain/errors.js";
 import { createMovement, type StockMovement } from "../domain/stock-movement.js";
@@ -33,6 +34,7 @@ export class AdjustStock {
     }
 
     const movement = createMovement({
+      createdBy: currentActor(),
       warehouseId: i.warehouseId,
       sku: i.sku,
       locationId: i.locationId,

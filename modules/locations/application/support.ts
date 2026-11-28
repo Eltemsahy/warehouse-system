@@ -1,3 +1,4 @@
+import { currentActor } from "../../../shared/context/index.js";
 import { err, ok, type Result } from "../../../shared/kernel/index.js";
 import { CODE_MESSAGE, isValidCode, type Audited, type LocationCapacity } from "../domain/model.js";
 import { LocationsError, RuleViolationError } from "../domain/errors.js";
@@ -17,7 +18,7 @@ export const violation = (message: string) => err(new RuleViolationError(message
 /** Audit fields for a new row. The repository overwrites the timestamps with its own clock. */
 export function newAudit(): Audited {
   const now = new Date();
-  return { createdAt: now, updatedAt: now, createdBy: null, updatedBy: null, version: 1 };
+  return { createdAt: now, updatedAt: now, createdBy: currentActor(), updatedBy: null, version: 1 };
 }
 
 export function codeProblem(what: string, code: string): string | undefined {
