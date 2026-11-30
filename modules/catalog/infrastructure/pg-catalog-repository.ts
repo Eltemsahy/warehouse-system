@@ -1,5 +1,11 @@
 import type { Pool, PoolClient } from "pg";
-import type { CatalogRepository, ItemFilter, ItemPage } from "../application/ports.js";
+import type {
+  CatalogRepository,
+  ItemFilter,
+  ItemPage,
+  SupplierFilter,
+  SupplierPage,
+} from "../application/ports.js";
 import {
   CatalogError,
   ConflictError,
@@ -13,8 +19,12 @@ import type {
   ItemBarcode,
   ItemCategory,
   ItemStatus,
+  ItemSupplier,
+  ItemSupplierLink,
   ItemUom,
   ResolvedBarcode,
+  Supplier,
+  SupplierStatus,
   Uom,
 } from "../domain/model.js";
 
@@ -75,6 +85,44 @@ const toCategory = (r: CategoryRow): ItemCategory => ({
   name: r.name,
   ...audit(r),
 });
+
+interface SupplierRow extends AuditRow {
+  id: string;
+  code: string;
+  name: string;
+  status: SupplierStatus;
+  lead_time_days: number | null;
+}
+const toSupplier = (r: SupplierRow): Supplier => ({
+  id: r.id,
+  code: r.code,
+  name: r.name,
+  status: r.status,
+  leadTimeDays: r.lead_time_days,
+  ...audit(r),
+});
+
+interface ItemSupplierRow extends AuditRow {
+  id: string;
+  item_id: string;
+  supplier_id: string;
+  supplier_sku: string | null;
+  is_primary: boolean;
+}
+const toItemSupplier = (r: ItemSupplierRow): ItemSupplier => ({
+  id: r.id,
+  itemId: r.item_id,
+  supplierId: r.supplier_id,
+  supplierSku: r.supplier_sku,
+  isPrimary: r.is_primary,
+  ...audit(r),
+});
+
+interface ItemSupplierLinkRow extends ItemSupplierRow {
+  supplier_code: string;
+  supplier_name: string;
+  supplier_status: SupplierStatus;
+}
 
 interface ItemRow extends AuditRow {
   id: string;
@@ -436,6 +484,141 @@ export class PgCatalogRepository implements CatalogRepository {
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [u.id, u.itemId, u.uom.id, u.qtyInBase, u.length, u.width, u.height, u.weight, u.createdBy],
     );
+  }
+
+  // ---- suppliers
+
+  async insertSupplier(s: Supplier): Promise<Supplier> {
+    try {
+      const { rows } = await this.pool.query<SupplierRow>(
+        `INSERT INTO catalog.supplier (id, code, name, status, lead_time_days, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [s.id, s.code, s.name, s.status, s.leadTimeDays, s.createdBy],
+      );
+      return toSupplier(first(rows));
+    } catch (e) {
+      return translate(
+        e,
+        "a supplier with this code already exists",
+        "a referenced row does not exist",
+      );
+    }
+  }
+
+  async getSupplier(id: string): Promise<Supplier | null> {
+    const { rows } = await this.pool.query<SupplierRow>(
+      "SELECT * FROM catalog.supplier WHERE id = $1",
+      [id],
+    );
+    return rows[0] ? toSupplier(rows[0]) : null;
+  }
+
+  async getSupplierByCode(code: string): Promise<Supplier | null> {
+    const { rows } = await this.pool.query<SupplierRow>(
+      "SELECT * FROM catalog.supplier WHERE code = $1",
+      [code],
+    );
+    return rows[0] ? toSupplier(rows[0]) : null;
+  }
+
+  async listSuppliers(f: SupplierFilter): Promise<SupplierPage> {
+    const { rows } = await this.pool.query<SupplierRow>(
+      `SELECT * FROM catalog.supplier
+        WHERE ($1::text IS NULL OR status = $1)
+          AND ($2::text IS NULL OR code COLLATE "C" > $2)
+        ORDER BY code COLLATE "C"
+        LIMIT $3`,
+      [f.status ?? null, f.after ?? null, f.limit + 1],
+    );
+    const items = rows.slice(0, f.limit).map(toSupplier);
+    const last = items[items.length - 1];
+    return { items, nextAfter: rows.length > f.limit && last ? last.code : null };
+  }
+
+  async updateSupplier(s: Supplier, expectedVersion: number): Promise<Supplier> {
+    try {
+      const { rows } = await this.pool.query<SupplierRow>(
+        `UPDATE catalog.supplier
+            SET name = $2, status = $3, lead_time_days = $4,
+                updated_by = $5, updated_at = now(), version = version + 1
+          WHERE id = $1 AND version = $6
+          RETURNING *`,
+        [s.id, s.name, s.status, s.leadTimeDays, s.updatedBy, expectedVersion],
+      );
+      if (rows[0]) return toSupplier(rows[0]);
+    } catch (e) {
+      translate(e, "a supplier with this code already exists", "a referenced row does not exist");
+    }
+    throw await this.staleOrMissing("catalog.supplier", s.id, "supplier", expectedVersion);
+  }
+
+  async upsertItemSupplier(l: ItemSupplier): Promise<ItemSupplier> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (l.isPrimary) {
+        await client.query(
+          `UPDATE catalog.item_supplier
+              SET is_primary = false, updated_by = $3, updated_at = now(), version = version + 1
+            WHERE item_id = $1 AND is_primary AND supplier_id <> $2`,
+          [l.itemId, l.supplierId, l.updatedBy],
+        );
+      }
+      const { rows } = await client.query<ItemSupplierRow>(
+        `INSERT INTO catalog.item_supplier (id, item_id, supplier_id, supplier_sku, is_primary, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (item_id, supplier_id) DO UPDATE
+            SET supplier_sku = EXCLUDED.supplier_sku,
+                is_primary = EXCLUDED.is_primary,
+                updated_by = $7,
+                updated_at = now(),
+                version = catalog.item_supplier.version + 1
+         RETURNING *`,
+        [l.id, l.itemId, l.supplierId, l.supplierSku, l.isPrimary, l.createdBy, l.updatedBy],
+      );
+      await client.query("COMMIT");
+      return toItemSupplier(first(rows));
+    } catch (e) {
+      await client.query("ROLLBACK");
+      // The pair itself is handled by ON CONFLICT, so a unique violation here can only be the
+      // one-primary-per-item index: another request made a different supplier primary first.
+      return translate(
+        e,
+        "the item's primary supplier was changed at the same time, try again",
+        "the item or the supplier does not exist",
+      );
+    } finally {
+      client.release();
+    }
+  }
+
+  async listItemSuppliers(itemId: string): Promise<ItemSupplierLink[]> {
+    const { rows } = await this.pool.query<ItemSupplierLinkRow>(
+      `SELECT l.*, s.code AS supplier_code, s.name AS supplier_name, s.status AS supplier_status
+         FROM catalog.item_supplier l
+         JOIN catalog.supplier s ON s.id = l.supplier_id
+        WHERE l.item_id = $1
+        ORDER BY l.is_primary DESC, s.code COLLATE "C"`,
+      [itemId],
+    );
+    return rows.map((r) => ({
+      ...toItemSupplier(r),
+      supplier: {
+        id: r.supplier_id,
+        code: r.supplier_code,
+        name: r.supplier_name,
+        status: r.supplier_status,
+      },
+    }));
+  }
+
+  async removeItemSupplier(itemId: string, supplierId: string): Promise<void> {
+    const res = await this.pool.query(
+      "DELETE FROM catalog.item_supplier WHERE item_id = $1 AND supplier_id = $2",
+      [itemId, supplierId],
+    );
+    if ((res.rowCount ?? 0) === 0) throw new NotFoundError("supplier link");
   }
 
   private async mustGetItem(id: string): Promise<Item> {

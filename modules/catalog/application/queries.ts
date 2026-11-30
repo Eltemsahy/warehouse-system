@@ -23,6 +23,16 @@ export interface ScannedBarcodeView {
   item: CatalogItemView;
 }
 
+/** What other modules may know about a supplier (inbound orders carry its code). */
+export interface CatalogSupplierView {
+  id: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+  /** Whole days from ordering to receiving, when known. */
+  leadTimeDays: number | null;
+}
+
 /** The module's public, read-only queries (Implementation Plan P1-4, used by P1-5). */
 export class CatalogQueries {
   constructor(private repo: CatalogRepository) {}
@@ -36,6 +46,25 @@ export class CatalogQueries {
   /** True when the SKU exists and the item is active. */
   async exists(sku: string): Promise<boolean> {
     return (await this.repo.getItemBySku(sku))?.status === "ACTIVE";
+  }
+
+  /** Exact, case-sensitive supplier code match (ADR 0004). */
+  async getSupplier(code: string): Promise<CatalogSupplierView | null> {
+    const s = await this.repo.getSupplierByCode(code);
+    return s
+      ? {
+          id: s.id,
+          code: s.code,
+          name: s.name,
+          isActive: s.status === "ACTIVE",
+          leadTimeDays: s.leadTimeDays,
+        }
+      : null;
+  }
+
+  /** True when the supplier exists and is active: the test for taking a new order. */
+  async supplierExists(code: string): Promise<boolean> {
+    return (await this.repo.getSupplierByCode(code))?.status === "ACTIVE";
   }
 
   async resolveBarcode(barcode: string): Promise<ScannedBarcodeView | null> {

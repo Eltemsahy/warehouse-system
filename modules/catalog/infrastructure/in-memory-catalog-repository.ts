@@ -1,13 +1,22 @@
 import { newId } from "../../../shared/kernel/index.js";
-import type { CatalogRepository, ItemFilter, ItemPage } from "../application/ports.js";
+import type {
+  CatalogRepository,
+  ItemFilter,
+  ItemPage,
+  SupplierFilter,
+  SupplierPage,
+} from "../application/ports.js";
 import { ConflictError, NotFoundError, RuleViolationError } from "../domain/errors.js";
 import {
   DEFAULT_UOMS,
   type Item,
   type ItemBarcode,
   type ItemCategory,
+  type ItemSupplier,
+  type ItemSupplierLink,
   type ItemUom,
   type ResolvedBarcode,
+  type Supplier,
   type Uom,
 } from "../domain/model.js";
 
@@ -25,6 +34,8 @@ export class InMemoryCatalogRepository implements CatalogRepository {
   private items = new Map<string, Item>();
   private itemUoms = new Map<string, ItemUom>();
   private barcodes = new Map<string, ItemBarcode>();
+  private suppliers = new Map<string, Supplier>();
+  private itemSuppliers = new Map<string, ItemSupplier>();
 
   /** `seed` loads the same units of measure that migration 007 inserts. */
   constructor(seed = true) {
@@ -222,6 +233,110 @@ export class InMemoryCatalogRepository implements CatalogRepository {
       return { barcode: copy(b), item: copy(item), itemUom: copy(itemUom) };
     }
     return null;
+  }
+
+  // ---- suppliers
+
+  async insertSupplier(s: Supplier) {
+    if ([...this.suppliers.values()].some((x) => lower(x.code) === lower(s.code))) {
+      throw new ConflictError("a supplier with this code already exists");
+    }
+    return this.store(this.suppliers, { ...copy(s), ...this.fresh() });
+  }
+
+  async getSupplier(id: string) {
+    const s = this.suppliers.get(id);
+    return s ? copy(s) : null;
+  }
+
+  async getSupplierByCode(code: string) {
+    for (const s of this.suppliers.values()) if (s.code === code) return copy(s);
+    return null;
+  }
+
+  async listSuppliers(f: SupplierFilter): Promise<SupplierPage> {
+    const rows = [...this.suppliers.values()]
+      .filter((s) => f.status === undefined || s.status === f.status)
+      .filter((s) => f.after === undefined || s.code > f.after)
+      .sort(byKey((s) => s.code));
+    const items = rows.slice(0, f.limit).map(copy);
+    const last = items[items.length - 1];
+    return { items, nextAfter: rows.length > f.limit && last ? last.code : null };
+  }
+
+  async updateSupplier(s: Supplier, expectedVersion: number) {
+    const current = this.requireVersion(this.suppliers, s.id, "supplier", expectedVersion);
+    return this.store(this.suppliers, {
+      ...current,
+      name: s.name,
+      status: s.status,
+      leadTimeDays: s.leadTimeDays,
+      ...this.touched(s.updatedBy, current.version),
+    });
+  }
+
+  async upsertItemSupplier(link: ItemSupplier) {
+    if (!this.items.has(link.itemId)) throw new RuleViolationError("the item does not exist");
+    if (!this.suppliers.has(link.supplierId))
+      throw new RuleViolationError("the supplier does not exist");
+    const existing = [...this.itemSuppliers.values()].find(
+      (l) => l.itemId === link.itemId && l.supplierId === link.supplierId,
+    );
+    if (link.isPrimary) {
+      for (const other of this.itemSuppliers.values()) {
+        if (
+          other.itemId === link.itemId &&
+          other.isPrimary &&
+          other.supplierId !== link.supplierId
+        ) {
+          this.itemSuppliers.set(other.id, {
+            ...other,
+            isPrimary: false,
+            ...this.touched(link.updatedBy, other.version),
+          });
+        }
+      }
+    }
+    if (existing) {
+      return this.store(this.itemSuppliers, {
+        ...existing,
+        supplierSku: link.supplierSku,
+        isPrimary: link.isPrimary,
+        ...this.touched(link.updatedBy, existing.version),
+      });
+    }
+    return this.store(this.itemSuppliers, { ...copy(link), ...this.fresh() });
+  }
+
+  async listItemSuppliers(itemId: string): Promise<ItemSupplierLink[]> {
+    const links: ItemSupplierLink[] = [];
+    for (const l of this.itemSuppliers.values()) {
+      const supplier = this.suppliers.get(l.supplierId);
+      if (l.itemId === itemId && supplier) {
+        links.push({
+          ...copy(l),
+          supplier: {
+            id: supplier.id,
+            code: supplier.code,
+            name: supplier.name,
+            status: supplier.status,
+          },
+        });
+      }
+    }
+    return links.sort(
+      (a, b) =>
+        Number(b.isPrimary) - Number(a.isPrimary) ||
+        byKey((x: ItemSupplierLink) => x.supplier.code)(a, b),
+    );
+  }
+
+  async removeItemSupplier(itemId: string, supplierId: string) {
+    const link = [...this.itemSuppliers.values()].find(
+      (l) => l.itemId === itemId && l.supplierId === supplierId,
+    );
+    if (!link) throw new NotFoundError("supplier link");
+    this.itemSuppliers.delete(link.id);
   }
 
   // ---- helpers

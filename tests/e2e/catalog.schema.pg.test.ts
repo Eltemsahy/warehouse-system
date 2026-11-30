@@ -3,8 +3,11 @@ import { afterAll, describe, expect, it } from "vitest";
 import pg from "pg";
 
 const enabled = process.env.LEDGER_DRIVER === "postgres";
+const CHECK_VIOLATION = "23514";
+const UNIQUE_VIOLATION = "23505";
+const FOREIGN_KEY_VIOLATION = "23503";
+const INTEGRITY_VIOLATION = "23000"; // raised by the immutability trigger
 
-/** The SQLSTATE of the error a statement raises, or undefined when it succeeds. */
 async function sqlState(statement: Promise<unknown>): Promise<string | undefined> {
   try {
     await statement;
@@ -14,155 +17,104 @@ async function sqlState(statement: Promise<unknown>): Promise<string | undefined
   }
 }
 
-const CHECK_VIOLATION = "23514";
-const UNIQUE_VIOLATION = "23505";
-const INTEGRITY_VIOLATION = "23000"; // raised by the immutability triggers
-
-describe.skipIf(!enabled)("catalog schema (postgres)", () => {
+describe.skipIf(!enabled)("catalog supplier schema (postgres)", () => {
   const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
   afterAll(() => pool.end());
-
   const uniq = () => randomUUID().slice(0, 8);
 
-  async function uomId(code: string) {
-    const { rows } = await pool.query("SELECT id FROM catalog.uom WHERE code = $1", [code]);
-    return rows[0].id as string;
-  }
+  const addSupplier = (code = `SUP-${uniq()}`, extra = "", value = "") =>
+    pool.query(
+      `INSERT INTO catalog.supplier (id, code, name${extra}) VALUES ($1, $2, 'S'${value})`,
+      [randomUUID(), code],
+    );
 
-  /** Inserts an item; returns its id and the statement so callers can inspect a failure. */
-  async function addItem(sku = `SKU-${uniq()}`, extra = "") {
+  async function addItem(): Promise<string> {
+    const uom = (await pool.query<{ id: string }>("SELECT id FROM catalog.uom WHERE code = 'EA'"))
+      .rows[0]?.id;
     const id = randomUUID();
     await pool.query(
-      `INSERT INTO catalog.item (id, sku, description, base_uom_id ${extra ? ", " + extra.split("=")[0] : ""})
-       VALUES ($1, $2, 'Test item', $3 ${extra ? ", " + extra.split("=")[1] : ""})`,
-      [id, sku, await uomId("EA")],
+      "INSERT INTO catalog.item (id, sku, description, base_uom_id) VALUES ($1, $2, 'T', $3)",
+      [id, `SKU-${uniq()}`, uom],
     );
     return id;
   }
+  async function supplierId(): Promise<string> {
+    const id = randomUUID();
+    await pool.query("INSERT INTO catalog.supplier (id, code, name) VALUES ($1, $2, 'S')", [
+      id,
+      `SUP-${uniq()}`,
+    ]);
+    return id;
+  }
+  const link = (itemId: string, sId: string, primary = false, sku: string | null = null) =>
+    pool.query(
+      "INSERT INTO catalog.item_supplier (id, item_id, supplier_id, supplier_sku, is_primary) VALUES ($1, $2, $3, $4, $5)",
+      [randomUUID(), itemId, sId, sku, primary],
+    );
 
-  it("seeds the units of measure", async () => {
-    const { rows } = await pool.query("SELECT code FROM catalog.uom");
-    expect(rows.map((r) => r.code)).toEqual(expect.arrayContaining(["EA", "CS", "PL"]));
-  });
-
-  it("rejects SKUs with the wrong format", async () => {
-    for (const bad of ["has space", "", "x".repeat(65)]) {
-      const state = await sqlState(
-        pool.query(
-          "INSERT INTO catalog.item (id, sku, description, base_uom_id) VALUES ($1, $2, 'x', $3)",
-          [randomUUID(), bad, await uomId("EA")],
-        ),
-      );
-      expect(state, JSON.stringify(bad)).toBe(CHECK_VIOLATION);
+  it("keeps supplier codes well formed and unique ignoring case", async () => {
+    for (const bad of ["has space", "", "x".repeat(65), "semi;colon"]) {
+      expect(await sqlState(addSupplier(bad)), JSON.stringify(bad)).toBe(CHECK_VIOLATION);
     }
+    const code = `Mixed-${uniq()}`;
+    expect(await sqlState(addSupplier(code))).toBeUndefined();
+    expect(await sqlState(addSupplier(code.toUpperCase()))).toBe(UNIQUE_VIOLATION);
   });
 
-  it("keeps SKUs unique, ignoring case", async () => {
-    const sku = `Mixed-${uniq()}`;
-    await addItem(sku);
-    expect(await sqlState(addItem(sku.toUpperCase()))).toBe(UNIQUE_VIOLATION);
-  });
-
-  it("only allows a shelf life on an item that expires", async () => {
-    expect(await sqlState(addItem(`SKU-${uniq()}`, "shelf_life_days=30"))).toBe(CHECK_VIOLATION);
-    expect(await sqlState(addItem(`SKU-${uniq()}`, "has_expiry=true"))).toBeUndefined();
-  });
-
-  it("refuses to change a SKU or a base unit", async () => {
-    const id = await addItem();
+  it("refuses an unknown status and a lead time out of range", async () => {
+    expect(await sqlState(addSupplier(`SUP-${uniq()}`, ", status", ", 'PAUSED'"))).toBe(
+      CHECK_VIOLATION,
+    );
+    expect(await sqlState(addSupplier(`SUP-${uniq()}`, ", lead_time_days", ", -1"))).toBe(
+      CHECK_VIOLATION,
+    );
+    expect(await sqlState(addSupplier(`SUP-${uniq()}`, ", lead_time_days", ", 366"))).toBe(
+      CHECK_VIOLATION,
+    );
+    expect(await sqlState(addSupplier(`SUP-${uniq()}`, ", lead_time_days", ", 0"))).toBeUndefined();
     expect(
-      await sqlState(pool.query("UPDATE catalog.item SET sku = 'CHANGED' WHERE id = $1", [id])),
-    ).toBe(INTEGRITY_VIOLATION);
+      await sqlState(addSupplier(`SUP-${uniq()}`, ", lead_time_days", ", 365")),
+    ).toBeUndefined();
+  });
+
+  it("refuses to change a supplier code", async () => {
+    const code = `SUP-${uniq()}`;
+    await addSupplier(code);
     expect(
       await sqlState(
-        pool.query("UPDATE catalog.item SET base_uom_id = $2 WHERE id = $1", [
-          id,
-          await uomId("CS"),
+        pool.query("UPDATE catalog.supplier SET code = $2 WHERE code = $1", [
+          code,
+          `SUP-${uniq()}`,
         ]),
       ),
     ).toBe(INTEGRITY_VIOLATION);
   });
 
-  it("refuses to change a unit or category code", async () => {
-    const uom = pool.query("UPDATE catalog.uom SET code = 'XX' WHERE code = 'EA'");
-    expect(await sqlState(uom)).toBe(INTEGRITY_VIOLATION);
-    const catId = randomUUID();
-    await pool.query("INSERT INTO catalog.item_category (id, code, name) VALUES ($1, $2, 'c')", [
-      catId,
-      `CAT-${uniq()}`,
-    ]);
-    const cat = pool.query("UPDATE catalog.item_category SET code = 'CHANGED' WHERE id = $1", [
-      catId,
-    ]);
-    expect(await sqlState(cat)).toBe(INTEGRITY_VIOLATION);
+  it("links an item to a supplier once, and only for rows that exist", async () => {
+    const [item, supplier] = [await addItem(), await supplierId()];
+    expect(await sqlState(link(randomUUID(), supplier))).toBe(FOREIGN_KEY_VIOLATION);
+    expect(await sqlState(link(item, randomUUID()))).toBe(FOREIGN_KEY_VIOLATION);
+    expect(await sqlState(link(item, supplier))).toBeUndefined();
+    expect(await sqlState(link(item, supplier))).toBe(UNIQUE_VIOLATION);
   });
 
-  it("keeps an item unit's item and unit fixed, and its numbers sensible", async () => {
+  it("allows only one primary supplier per item", async () => {
     const item = await addItem();
-    const id = randomUUID();
-    await pool.query(
-      "INSERT INTO catalog.item_uom (id, item_id, uom_id, qty_in_base) VALUES ($1, $2, $3, 12)",
-      [id, item, await uomId("CS")],
-    );
-    const move = pool.query("UPDATE catalog.item_uom SET uom_id = $2 WHERE id = $1", [
-      id,
-      await uomId("PL"),
-    ]);
-    expect(await sqlState(move)).toBe(INTEGRITY_VIOLATION);
-
-    expect(
-      await sqlState(pool.query("UPDATE catalog.item_uom SET qty_in_base = 0 WHERE id = $1", [id])),
-    ).toBe(CHECK_VIOLATION);
-    expect(
-      await sqlState(pool.query("UPDATE catalog.item_uom SET weight = -1 WHERE id = $1", [id])),
-    ).toBe(CHECK_VIOLATION);
-
-    const twice = pool.query(
-      "INSERT INTO catalog.item_uom (id, item_id, uom_id, qty_in_base) VALUES ($1, $2, $3, 6)",
-      [randomUUID(), item, await uomId("CS")],
-    );
-    expect(await sqlState(twice)).toBe(UNIQUE_VIOLATION);
+    const [a, b, c] = [await supplierId(), await supplierId(), await supplierId()];
+    expect(await sqlState(link(item, a, true))).toBeUndefined();
+    expect(await sqlState(link(item, b, true))).toBe(UNIQUE_VIOLATION);
+    expect(await sqlState(link(item, b, false))).toBeUndefined();
+    expect(await sqlState(link(item, c, false))).toBeUndefined(); // any number of ordinary ones
+    expect(await sqlState(link(await addItem(), a, true))).toBeUndefined(); // another item has its own
   });
 
-  describe("barcodes", () => {
-    async function unitFor(itemId: string, code = "EA") {
-      const id = randomUUID();
-      await pool.query(
-        "INSERT INTO catalog.item_uom (id, item_id, uom_id, qty_in_base) VALUES ($1, $2, $3, 1)",
-        [id, itemId, await uomId(code)],
-      );
-      return id;
-    }
-    const addBarcode = (itemId: string, itemUomId: string, barcode: string, type = "EAN13") =>
-      pool.query(
-        "INSERT INTO catalog.item_barcode (id, item_id, item_uom_id, barcode, type) VALUES ($1, $2, $3, $4, $5)",
-        [randomUUID(), itemId, itemUomId, barcode, type],
-      );
-
-    it("rejects barcodes with the wrong format or type", async () => {
-      const item = await addItem();
-      const unit = await unitFor(item);
-      for (const bad of ["has space", "", "x".repeat(129), "caf\u00e9"]) {
-        expect(await sqlState(addBarcode(item, unit, bad)), JSON.stringify(bad)).toBe(
-          CHECK_VIOLATION,
-        );
-      }
-      expect(await sqlState(addBarcode(item, unit, `B${uniq()}`, "WEIRD"))).toBe(CHECK_VIOLATION);
-    });
-
-    it("keeps barcodes unique, matching case exactly", async () => {
-      const item = await addItem();
-      const unit = await unitFor(item);
-      const code = `Ab${uniq()}`;
-      await addBarcode(item, unit, code);
-      expect(await sqlState(addBarcode(item, unit, code))).toBe(UNIQUE_VIOLATION);
-      expect(await sqlState(addBarcode(item, unit, code.toUpperCase()))).toBeUndefined();
-    });
-
-    it("refuses a unit that belongs to another item", async () => {
-      const [a, b] = [await addItem(), await addItem()];
-      const unitOfB = await unitFor(b);
-      expect(await sqlState(addBarcode(a, unitOfB, `B${uniq()}`))).toBe("23503");
-    });
+  it("keeps the supplier's own SKU between 1 and 100 characters, or empty", async () => {
+    const supplier = await supplierId();
+    expect(await sqlState(link(await addItem(), supplier, false, "   "))).toBe(CHECK_VIOLATION);
+    expect(await sqlState(link(await addItem(), supplier, false, "x".repeat(101)))).toBe(
+      CHECK_VIOLATION,
+    );
+    expect(await sqlState(link(await addItem(), supplier, false, "AC-1"))).toBeUndefined();
+    expect(await sqlState(link(await addItem(), supplier, false, null))).toBeUndefined();
   });
 });

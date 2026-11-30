@@ -3,8 +3,12 @@ import type {
   ItemBarcode,
   ItemCategory,
   ItemStatus,
+  ItemSupplier,
+  ItemSupplierLink,
   ItemUom,
   ResolvedBarcode,
+  Supplier,
+  SupplierStatus,
   Uom,
 } from "../domain/model.js";
 
@@ -18,6 +22,19 @@ export interface ItemFilter {
 
 export interface ItemPage {
   items: Item[];
+  /** Pass as `after` to get the next page; null on the last page. */
+  nextAfter: string | null;
+}
+
+export interface SupplierFilter {
+  status?: SupplierStatus;
+  /** Keyset pagination: only suppliers whose code sorts after this one. */
+  after?: string;
+  limit: number;
+}
+
+export interface SupplierPage {
+  items: Supplier[];
   /** Pass as `after` to get the next page; null on the last page. */
   nextAfter: string | null;
 }
@@ -69,4 +86,26 @@ export interface CatalogRepository {
   deleteBarcode(id: string): Promise<void>;
   /** Exact, case-sensitive match. Returns null for an unknown barcode. */
   resolveBarcode(barcode: string): Promise<ResolvedBarcode | null>;
+
+  insertSupplier(s: Supplier): Promise<Supplier>;
+  getSupplier(id: string): Promise<Supplier | null>;
+  /** Exact, case-sensitive match on the code (ADR 0004). */
+  getSupplierByCode(code: string): Promise<Supplier | null>;
+  /** Ordered by code. */
+  listSuppliers(filter: SupplierFilter): Promise<SupplierPage>;
+  /** Only the name, the status and the lead time can change. */
+  updateSupplier(s: Supplier, expectedVersion: number): Promise<Supplier>;
+
+  /**
+   * Creates the link, or replaces its supplier SKU and primary flag when the pair is already
+   * linked (the id, creator and creation time of an existing link are kept). Making a link
+   * primary makes the item's previous primary link an ordinary one, in the same step.
+   * RuleViolationError when the item or the supplier does not exist; ConflictError when another
+   * request made a different supplier primary at the same moment.
+   */
+  upsertItemSupplier(link: ItemSupplier): Promise<ItemSupplier>;
+  /** Primary first, then by supplier code. */
+  listItemSuppliers(itemId: string): Promise<ItemSupplierLink[]>;
+  /** NotFoundError when the pair is not linked. */
+  removeItemSupplier(itemId: string, supplierId: string): Promise<void>;
 }

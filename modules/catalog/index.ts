@@ -4,6 +4,7 @@ import { CategoryService } from "./application/category-service.js";
 import { ItemService } from "./application/item-service.js";
 import type { CatalogRepository } from "./application/ports.js";
 import { CatalogQueries } from "./application/queries.js";
+import { SupplierService } from "./application/supplier-service.js";
 import { UomService } from "./application/uom-service.js";
 import { catalogRoutes } from "./api/routes.js";
 import { InMemoryCatalogRepository } from "./infrastructure/in-memory-catalog-repository.js";
@@ -14,24 +15,34 @@ export function createCatalogModule(deps: { repository?: CatalogRepository } = {
   const categories = new CategoryService(repository);
   const uoms = new UomService(repository);
   const barcodes = new BarcodeService(repository);
+  const suppliers = new SupplierService(repository);
   const queries = new CatalogQueries(repository);
   return {
-    router: catalogRoutes({ items, categories, uoms, barcodes }),
+    router: catalogRoutes({ items, categories, uoms, barcodes, suppliers }),
     items,
     categories,
     uoms,
     barcodes,
+    suppliers,
     // Public queries used by other modules (P1-5: inventory validates SKUs against them).
     /** Exact, case-sensitive SKU match. */
     getItem: (sku: string) => queries.getItem(sku),
     /** True when the SKU exists and the item is active. */
     exists: (sku: string) => queries.exists(sku),
+    /** Exact, case-sensitive supplier code match. */
+    getSupplier: (code: string) => queries.getSupplier(code),
+    /** True when the supplier exists and is active. */
+    supplierExists: (code: string) => queries.supplierExists(code),
     /** Which item, and how many base units, does this barcode stand for? */
     resolveBarcode: (barcode: string) => queries.resolveBarcode(barcode),
   };
 }
 
 export type { CatalogRepository } from "./application/ports.js";
-export type { CatalogItemView, ScannedBarcodeView } from "./application/queries.js";
+export type {
+  CatalogItemView,
+  CatalogSupplierView,
+  ScannedBarcodeView,
+} from "./application/queries.js";
 export { InMemoryCatalogRepository } from "./infrastructure/in-memory-catalog-repository.js";
 export { PgCatalogRepository } from "./infrastructure/pg-catalog-repository.js";

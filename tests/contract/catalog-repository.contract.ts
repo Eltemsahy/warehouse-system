@@ -10,7 +10,9 @@ import type {
   Item,
   ItemBarcode,
   ItemCategory,
+  ItemSupplier,
   ItemUom,
+  Supplier,
   Uom,
 } from "../../modules/catalog/domain/model.js";
 
@@ -363,13 +365,10 @@ export function catalogRepositoryContract(
       it("adds barcodes to an item unit and lists them in order", async () => {
         const repo = await factory();
         const { stored, cs, ea } = await itemWithCase(repo);
-        const prefix = `ORDER-${uniq()}-`;
-        const first = `${prefix}1111`;
-        const second = `${prefix}9999`;
-        await repo.addBarcode(barcode(stored.id, cs.id, second));
-        await repo.addBarcode(barcode(stored.id, ea.id, first));
+        await repo.addBarcode(barcode(stored.id, cs.id, "9999"));
+        await repo.addBarcode(barcode(stored.id, ea.id, "1111"));
         const listed = await repo.listBarcodes(stored.id);
-        expect(listed.map((b) => b.barcode)).toEqual([first, second]);
+        expect(listed.map((b) => b.barcode)).toEqual(["1111", "9999"]);
         expect(listed[1]).toMatchObject({ itemId: stored.id, itemUomId: cs.id, type: "EAN13" });
       });
 
@@ -428,6 +427,217 @@ export function catalogRepositoryContract(
         expect(await repo.resolveBarcode(b.barcode)).toBeNull();
         expect(await repo.listBarcodes(stored.id)).toEqual([]);
         await expect(repo.deleteBarcode(b.id)).rejects.toBeInstanceOf(NotFoundError);
+      });
+    });
+
+    describe("suppliers", () => {
+      const supplier = (over: Partial<Supplier> = {}): Supplier => ({
+        id: randomUUID(),
+        code: `SUP-${uniq()}`,
+        name: "Supplier",
+        status: "ACTIVE",
+        leadTimeDays: null,
+        ...audit(),
+        ...over,
+      });
+      const link = (
+        itemId: string,
+        supplierId: string,
+        over: Partial<ItemSupplier> = {},
+      ): ItemSupplier => ({
+        id: randomUUID(),
+        itemId,
+        supplierId,
+        supplierSku: null,
+        isPrimary: false,
+        ...audit(),
+        ...over,
+      });
+      async function storedItem(repo: CatalogRepository) {
+        const it = await item(repo);
+        return repo.insertItem(it, [await itemUom(repo, it.id, "EA", 1)]);
+      }
+
+      it("stores a supplier and reads it back by its exact code", async () => {
+        const repo = await factory();
+        const s = supplier({ name: "Acme Foods", leadTimeDays: 14 });
+        const stored = await repo.insertSupplier(s);
+        expect(stored).toMatchObject({
+          id: s.id,
+          code: s.code,
+          name: "Acme Foods",
+          status: "ACTIVE",
+          leadTimeDays: 14,
+          version: 1,
+        });
+        expect((await repo.getSupplierByCode(s.code))?.id).toBe(s.id);
+        expect((await repo.getSupplier(s.id))?.code).toBe(s.code);
+        expect(await repo.getSupplierByCode(s.code.toLowerCase())).toBeNull(); // exact match (ADR 0004)
+        expect(await repo.getSupplierByCode("NO-SUCH-SUPPLIER")).toBeNull();
+        expect(await repo.getSupplier(randomUUID())).toBeNull();
+      });
+
+      it("rejects a duplicate code, ignoring case", async () => {
+        const repo = await factory();
+        const s = await repo.insertSupplier(supplier({ code: `Dup-${uniq()}` }));
+        await expect(
+          repo.insertSupplier(supplier({ code: s.code.toUpperCase() })),
+        ).rejects.toBeInstanceOf(ConflictError);
+      });
+
+      it("lists in code order, filters by status and pages with a cursor", async () => {
+        const repo = await factory();
+        const prefix = `LST${uniq()}`;
+        for (const n of ["c", "a", "b", "d"])
+          await repo.insertSupplier(supplier({ code: `${prefix}-${n}` }));
+        const d = await repo.getSupplierByCode(`${prefix}-d`);
+        if (d) await repo.updateSupplier({ ...d, status: "INACTIVE" }, 1);
+
+        const collect = async (status?: "ACTIVE" | "INACTIVE", limit = 3) => {
+          const seen: string[] = [];
+          let after: string | undefined;
+          for (;;) {
+            const page = await repo.listSuppliers({
+              limit,
+              ...(status ? { status } : {}),
+              ...(after ? { after } : {}),
+            });
+            seen.push(...page.items.map((x) => x.code).filter((c) => c.startsWith(prefix)));
+            if (page.nextAfter === null) return seen;
+            after = page.nextAfter;
+          }
+        };
+        expect(await collect()).toEqual([
+          `${prefix}-a`,
+          `${prefix}-b`,
+          `${prefix}-c`,
+          `${prefix}-d`,
+        ]);
+        expect(await collect("INACTIVE")).toEqual([`${prefix}-d`]);
+        expect(await collect("ACTIVE", 1)).toEqual([`${prefix}-a`, `${prefix}-b`, `${prefix}-c`]);
+      });
+
+      it("updates the name, status and lead time, and never the code", async () => {
+        const repo = await factory();
+        const s = await repo.insertSupplier(supplier({ leadTimeDays: 5 }));
+        const updated = await repo.updateSupplier(
+          { ...s, code: "CHANGED", name: "Renamed", status: "INACTIVE", leadTimeDays: null },
+          1,
+        );
+        expect(updated).toMatchObject({
+          code: s.code,
+          name: "Renamed",
+          status: "INACTIVE",
+          leadTimeDays: null,
+          version: 2,
+        });
+      });
+
+      it("rejects a stale version and an unknown supplier on update", async () => {
+        const repo = await factory();
+        const s = await repo.insertSupplier(supplier());
+        await repo.updateSupplier({ ...s, name: "First" }, 1);
+        await expect(repo.updateSupplier({ ...s, name: "Late" }, 1)).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        await expect(repo.updateSupplier({ ...s, id: randomUUID() }, 1)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+      });
+
+      it("links a supplier to an item, and replaces the link when linked again", async () => {
+        const repo = await factory();
+        const [it, s] = [
+          await storedItem(repo),
+          await repo.insertSupplier(supplier({ name: "Acme" })),
+        ];
+        const first = await repo.upsertItemSupplier(
+          link(it.id, s.id, { supplierSku: "ACME-1", isPrimary: true }),
+        );
+        expect(first).toMatchObject({
+          itemId: it.id,
+          supplierId: s.id,
+          supplierSku: "ACME-1",
+          isPrimary: true,
+          version: 1,
+        });
+
+        const again = await repo.upsertItemSupplier(
+          link(it.id, s.id, { supplierSku: "ACME-2", isPrimary: false }),
+        );
+        expect(again).toMatchObject({
+          id: first.id,
+          supplierSku: "ACME-2",
+          isPrimary: false,
+          version: 2,
+        });
+        const links = await repo.listItemSuppliers(it.id);
+        expect(links).toHaveLength(1);
+        expect(links[0]?.supplier).toEqual({
+          id: s.id,
+          code: s.code,
+          name: "Acme",
+          status: "ACTIVE",
+        });
+      });
+
+      it("keeps one primary supplier per item: a new primary demotes the old one", async () => {
+        const repo = await factory();
+        const it = await storedItem(repo);
+        const [a, b] = [
+          await repo.insertSupplier(supplier({ code: `PA-${uniq()}` })),
+          await repo.insertSupplier(supplier({ code: `PB-${uniq()}` })),
+        ];
+        await repo.upsertItemSupplier(link(it.id, a.id, { isPrimary: true }));
+        await repo.upsertItemSupplier(link(it.id, b.id, { isPrimary: true }));
+        const links = await repo.listItemSuppliers(it.id);
+        expect(links.map((l) => [l.supplier.id, l.isPrimary])).toEqual([
+          [b.id, true],
+          [a.id, false],
+        ]);
+        // Another item's primary is untouched.
+        const other = await storedItem(repo);
+        await repo.upsertItemSupplier(link(other.id, a.id, { isPrimary: true }));
+        expect((await repo.listItemSuppliers(it.id)).filter((l) => l.isPrimary)).toHaveLength(1);
+      });
+
+      it("lists the primary supplier first, then the others by code", async () => {
+        const repo = await factory();
+        const it = await storedItem(repo);
+        const p = uniq();
+        const [x, y, z] = [
+          await repo.insertSupplier(supplier({ code: `S${p}-x` })),
+          await repo.insertSupplier(supplier({ code: `S${p}-y` })),
+          await repo.insertSupplier(supplier({ code: `S${p}-z` })),
+        ];
+        for (const s of [z, x, y])
+          await repo.upsertItemSupplier(link(it.id, s.id, { isPrimary: s.id === y.id }));
+        expect((await repo.listItemSuppliers(it.id)).map((l) => l.supplier.code)).toEqual([
+          `S${p}-y`,
+          `S${p}-x`,
+          `S${p}-z`,
+        ]);
+      });
+
+      it("refuses to link an unknown item or supplier", async () => {
+        const repo = await factory();
+        const [it, s] = [await storedItem(repo), await repo.insertSupplier(supplier())];
+        await expect(repo.upsertItemSupplier(link(randomUUID(), s.id))).rejects.toBeInstanceOf(
+          RuleViolationError,
+        );
+        await expect(repo.upsertItemSupplier(link(it.id, randomUUID()))).rejects.toBeInstanceOf(
+          RuleViolationError,
+        );
+        expect(await repo.listItemSuppliers(it.id)).toEqual([]);
+      });
+
+      it("removes a link, after which it is gone", async () => {
+        const repo = await factory();
+        const [it, s] = [await storedItem(repo), await repo.insertSupplier(supplier())];
+        await repo.upsertItemSupplier(link(it.id, s.id));
+        await repo.removeItemSupplier(it.id, s.id);
+        expect(await repo.listItemSuppliers(it.id)).toEqual([]);
+        await expect(repo.removeItemSupplier(it.id, s.id)).rejects.toBeInstanceOf(NotFoundError);
       });
     });
   });

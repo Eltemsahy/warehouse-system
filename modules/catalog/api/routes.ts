@@ -8,6 +8,7 @@ import type {
 } from "../application/barcode-service.js";
 import type { CategoryService, CategoryView } from "../application/category-service.js";
 import type { ItemDetail, ItemService, ItemView } from "../application/item-service.js";
+import type { SupplierService } from "../application/supplier-service.js";
 import type { UomService } from "../application/uom-service.js";
 import { ConflictError, NotFoundError, type CatalogError } from "../domain/errors.js";
 import {
@@ -17,7 +18,10 @@ import {
   CODE_MESSAGE,
   CODE_PATTERN,
   ITEM_STATUSES,
+  SUPPLIER_STATUSES,
+  type ItemSupplierLink,
   type ItemUom,
+  type Supplier,
   type Uom,
 } from "../domain/model.js";
 
@@ -94,6 +98,35 @@ const listItemsQuery = z
   })
   .strict();
 
+const supplierParams = z.object({ code });
+const itemSupplierParams = z.object({ sku: code, supplierCode: code });
+const leadTime = z.number().int().min(0).max(365).nullable().optional();
+const createSupplier = z
+  .object({ code, name: z.string().min(1).max(120), leadTimeDays: leadTime })
+  .strict();
+const updateSupplier = z
+  .object({
+    version,
+    name: z.string().min(1).max(120).optional(),
+    status: z.enum(SUPPLIER_STATUSES).optional(),
+    leadTimeDays: leadTime,
+  })
+  .strict()
+  .refine(hasChanges, "nothing to update");
+const listSuppliersQuery = z
+  .object({
+    status: z.enum(SUPPLIER_STATUSES).optional(),
+    after: code.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
+const linkSupplier = z
+  .object({
+    supplierSku: z.string().min(1).max(100).nullable().optional(),
+    isPrimary: z.boolean().optional(),
+  })
+  .strict();
+
 const createCategory = z
   .object({ code, name: z.string().min(1).max(120), parent: code.nullable().optional() })
   .strict();
@@ -155,6 +188,23 @@ const presentScan = (s: ScannedBarcode) => ({
   },
 });
 
+const presentSupplier = (s: Supplier) => ({
+  code: s.code,
+  name: s.name,
+  status: s.status,
+  leadTimeDays: s.leadTimeDays,
+  createdAt: s.createdAt,
+  updatedAt: s.updatedAt,
+  version: s.version,
+});
+
+const presentItemSupplier = (l: ItemSupplierLink) => ({
+  supplier: { code: l.supplier.code, name: l.supplier.name, status: l.supplier.status },
+  supplierSku: l.supplierSku,
+  isPrimary: l.isPrimary,
+  version: l.version,
+});
+
 function statusOf(error: CatalogError): number {
   if (error instanceof NotFoundError) return 404;
   if (error instanceof ConflictError) return 409;
@@ -176,6 +226,7 @@ export interface CatalogRouteDeps {
   categories: CategoryService;
   uoms: UomService;
   barcodes: BarcodeService;
+  suppliers: SupplierService;
 }
 
 /**
@@ -314,6 +365,66 @@ export function catalogRoutes(deps: CatalogRouteDeps) {
     const params = barcodeParams.safeParse(req.params);
     if (!params.success) return res.status(400).json(params.error.flatten());
     return send(res, await deps.barcodes.resolve(params.data.barcode), 200, presentScan);
+  });
+
+  // ---- suppliers (CAT-6)
+
+  r.post("/suppliers", async (req, res) => {
+    const body = createSupplier.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(res, await deps.suppliers.create(body.data), 201, presentSupplier);
+  });
+
+  r.get("/suppliers", async (req, res) => {
+    const query = listSuppliersQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json(query.error.flatten());
+    const page = await deps.suppliers.list(query.data);
+    return res.json({ items: page.items.map(presentSupplier), nextAfter: page.nextAfter });
+  });
+
+  r.get("/suppliers/:code", async (req, res) => {
+    const params = supplierParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    return send(res, await deps.suppliers.get(params.data.code), 200, presentSupplier);
+  });
+
+  r.patch("/suppliers/:code", async (req, res) => {
+    const params = supplierParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = updateSupplier.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await deps.suppliers.update(params.data.code, body.data),
+      200,
+      presentSupplier,
+    );
+  });
+
+  r.get("/items/:sku/suppliers", async (req, res) => {
+    const params = itemParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    return send(res, await deps.suppliers.listForItem(params.data.sku), 200, (links) => ({
+      items: links.map(presentItemSupplier),
+    }));
+  });
+
+  /** Links the supplier to the item, or changes the link. Repeating it changes nothing. */
+  r.put("/items/:sku/suppliers/:supplierCode", async (req, res) => {
+    const params = itemSupplierParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = linkSupplier.safeParse(req.body ?? {});
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    const result = await deps.suppliers.link(params.data.sku, params.data.supplierCode, body.data);
+    return send(res, result, 200, presentItemSupplier);
+  });
+
+  r.delete("/items/:sku/suppliers/:supplierCode", async (req, res) => {
+    const params = itemSupplierParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const result = await deps.suppliers.unlink(params.data.sku, params.data.supplierCode);
+    if (result.ok) return res.status(204).end();
+    return res.status(statusOf(result.error)).json({ error: result.error.message });
   });
 
   return r;

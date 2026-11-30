@@ -91,3 +91,31 @@ export const DEFAULT_UOMS = [
   { code: "CS", name: "Case" },
   { code: "PL", name: "Pallet" },
 ] as const;
+
+export const SUPPLIER_STATUSES = ["ACTIVE", "INACTIVE"] as const;
+export type SupplierStatus = (typeof SUPPLIER_STATUSES)[number];
+
+/** Whole days between ordering from the supplier and receiving, when known. */
+export const MAX_LEAD_TIME_DAYS = 365;
+
+export interface Supplier extends Audited {
+  id: string;
+  /** Organisation-wide, immutable (ADR 0004). Inbound orders refer to it. */
+  code: string;
+  name: string;
+  /** An inactive supplier keeps its history but cannot be linked to more items or receive new orders. */
+  status: SupplierStatus;
+  leadTimeDays: number | null;
+}
+export type SupplierRef = Pick<Supplier, "id" | "code" | "name" | "status">;
+
+/** One supplier of one item. At most one supplier per item is the primary one. */
+export interface ItemSupplier extends Audited {
+  id: string;
+  itemId: string;
+  supplierId: string;
+  /** How the supplier refers to the item. */
+  supplierSku: string | null;
+  isPrimary: boolean;
+}
+export type ItemSupplierLink = ItemSupplier & { supplier: SupplierRef };
