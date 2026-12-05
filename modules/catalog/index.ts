@@ -4,6 +4,7 @@ import { CategoryService } from "./application/category-service.js";
 import { ItemService } from "./application/item-service.js";
 import type { CatalogRepository } from "./application/ports.js";
 import { CatalogQueries } from "./application/queries.js";
+import { CustomerService } from "./application/customer-service.js";
 import { SupplierService } from "./application/supplier-service.js";
 import { UomService } from "./application/uom-service.js";
 import { catalogRoutes } from "./api/routes.js";
@@ -16,14 +17,16 @@ export function createCatalogModule(deps: { repository?: CatalogRepository } = {
   const uoms = new UomService(repository);
   const barcodes = new BarcodeService(repository);
   const suppliers = new SupplierService(repository);
+  const customers = new CustomerService(repository);
   const queries = new CatalogQueries(repository);
   return {
-    router: catalogRoutes({ items, categories, uoms, barcodes, suppliers }),
+    router: catalogRoutes({ items, categories, uoms, barcodes, suppliers, customers }),
     items,
     categories,
     uoms,
     barcodes,
     suppliers,
+    customers,
     // Public queries used by other modules (P1-5: inventory validates SKUs against them).
     /** Exact, case-sensitive SKU match. */
     getItem: (sku: string) => queries.getItem(sku),
@@ -33,6 +36,13 @@ export function createCatalogModule(deps: { repository?: CatalogRepository } = {
     getSupplier: (code: string) => queries.getSupplier(code),
     /** True when the supplier exists and is active. */
     supplierExists: (code: string) => queries.supplierExists(code),
+    /** Exact, case-sensitive customer code match. */
+    getCustomer: (code: string) => queries.getCustomer(code),
+    /** True when the customer exists and is active. */
+    customerExists: (code: string) => queries.customerExists(code),
+    /** The customer's default ship-to or bill-to address, or null. */
+    getDefaultAddress: (code: string, type: "SHIP" | "BILL") =>
+      queries.getDefaultAddress(code, type),
     /** Which item, and how many base units, does this barcode stand for? */
     resolveBarcode: (barcode: string) => queries.resolveBarcode(barcode),
   };
@@ -40,6 +50,8 @@ export function createCatalogModule(deps: { repository?: CatalogRepository } = {
 
 export type { CatalogRepository } from "./application/ports.js";
 export type {
+  CatalogAddressView,
+  CatalogCustomerView,
   CatalogItemView,
   CatalogSupplierView,
   ScannedBarcodeView,

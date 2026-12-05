@@ -119,3 +119,39 @@ export interface ItemSupplier extends Audited {
   isPrimary: boolean;
 }
 export type ItemSupplierLink = ItemSupplier & { supplier: SupplierRef };
+
+export const CUSTOMER_STATUSES = ["ACTIVE", "INACTIVE"] as const;
+export type CustomerStatus = (typeof CUSTOMER_STATUSES)[number];
+
+export interface Customer extends Audited {
+  id: string;
+  /** Organisation-wide, immutable (ADR 0004). Sales orders refer to it. */
+  code: string;
+  name: string;
+  /** An inactive customer keeps its history but cannot receive new orders. */
+  status: CustomerStatus;
+  /** Code of a carrier service (the shipping module, later): not checked against it yet. */
+  defaultCarrierService: string | null;
+}
+
+export const ADDRESS_TYPES = ["SHIP", "BILL"] as const;
+export type AddressType = (typeof ADDRESS_TYPES)[number];
+
+export const MAX_ADDRESS_LINES = 4;
+/** ISO 3166-1 alpha-2 in upper case. The shape is checked, not the list of countries. */
+export const COUNTRY_PATTERN = /^[A-Z]{2}$/;
+
+export interface CustomerAddress extends Audited {
+  id: string;
+  customerId: string;
+  /** Fixed once the address exists: a ship-to cannot become a bill-to. */
+  type: AddressType;
+  /** One to four lines, none empty. */
+  lines: string[];
+  city: string;
+  region: string | null;
+  postal: string | null;
+  country: string;
+  /** A customer has at most one default address of each type. */
+  isDefault: boolean;
+}

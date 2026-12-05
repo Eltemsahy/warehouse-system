@@ -9,6 +9,8 @@ import {
 import type {
   Item,
   ItemBarcode,
+  Customer,
+  CustomerAddress,
   ItemCategory,
   ItemSupplier,
   ItemUom,
@@ -638,6 +640,275 @@ export function catalogRepositoryContract(
         await repo.removeItemSupplier(it.id, s.id);
         expect(await repo.listItemSuppliers(it.id)).toEqual([]);
         await expect(repo.removeItemSupplier(it.id, s.id)).rejects.toBeInstanceOf(NotFoundError);
+      });
+    });
+
+    describe("customers", () => {
+      const customer = (over: Partial<Customer> = {}): Customer => ({
+        id: randomUUID(),
+        code: `CUS-${uniq()}`,
+        name: "Customer",
+        status: "ACTIVE",
+        defaultCarrierService: null,
+        ...audit(),
+        ...over,
+      });
+      const address = (
+        customerId: string,
+        over: Partial<CustomerAddress> = {},
+      ): CustomerAddress => ({
+        id: randomUUID(),
+        customerId,
+        type: "SHIP",
+        lines: ["1 Main Street"],
+        city: "Alexandria",
+        region: null,
+        postal: null,
+        country: "EG",
+        isDefault: false,
+        ...audit(),
+        ...over,
+      });
+      const defaults = async (repo: CatalogRepository, customerId: string, type: "SHIP" | "BILL") =>
+        (await repo.listAddresses(customerId, type)).filter((a) => a.isDefault).map((a) => a.id);
+
+      it("stores a customer and reads it back by its exact code", async () => {
+        const repo = await factory();
+        const c = customer({ name: "Nile Retail", defaultCarrierService: "STD-GROUND" });
+        const stored = await repo.insertCustomer(c);
+        expect(stored).toMatchObject({
+          id: c.id,
+          code: c.code,
+          name: "Nile Retail",
+          status: "ACTIVE",
+          defaultCarrierService: "STD-GROUND",
+          version: 1,
+        });
+        expect((await repo.getCustomerByCode(c.code))?.id).toBe(c.id);
+        expect((await repo.getCustomer(c.id))?.code).toBe(c.code);
+        expect(await repo.getCustomerByCode(c.code.toLowerCase())).toBeNull(); // exact match (ADR 0004)
+        expect(await repo.getCustomerByCode("NO-SUCH-CUSTOMER")).toBeNull();
+        expect(await repo.getCustomer(randomUUID())).toBeNull();
+      });
+
+      it("rejects a duplicate code, ignoring case", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer({ code: `Dup-${uniq()}` }));
+        await expect(
+          repo.insertCustomer(customer({ code: c.code.toUpperCase() })),
+        ).rejects.toBeInstanceOf(ConflictError);
+      });
+
+      it("lists in code order, filters by status and pages with a cursor", async () => {
+        const repo = await factory();
+        const prefix = `CL${uniq()}`;
+        for (const n of ["c", "a", "b", "d"])
+          await repo.insertCustomer(customer({ code: `${prefix}-${n}` }));
+        const d = await repo.getCustomerByCode(`${prefix}-d`);
+        if (d) await repo.updateCustomer({ ...d, status: "INACTIVE" }, 1);
+
+        const collect = async (status?: "ACTIVE" | "INACTIVE", limit = 3) => {
+          const seen: string[] = [];
+          let after: string | undefined;
+          for (;;) {
+            const page = await repo.listCustomers({
+              limit,
+              ...(status ? { status } : {}),
+              ...(after ? { after } : {}),
+            });
+            seen.push(...page.items.map((x) => x.code).filter((c) => c.startsWith(prefix)));
+            if (page.nextAfter === null) return seen;
+            after = page.nextAfter;
+          }
+        };
+        expect(await collect()).toEqual([
+          `${prefix}-a`,
+          `${prefix}-b`,
+          `${prefix}-c`,
+          `${prefix}-d`,
+        ]);
+        expect(await collect("INACTIVE")).toEqual([`${prefix}-d`]);
+        expect(await collect("ACTIVE", 1)).toEqual([`${prefix}-a`, `${prefix}-b`, `${prefix}-c`]);
+      });
+
+      it("updates the name, status and carrier service, and never the code", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer({ defaultCarrierService: "A" }));
+        const updated = await repo.updateCustomer(
+          {
+            ...c,
+            code: "CHANGED",
+            name: "Renamed",
+            status: "INACTIVE",
+            defaultCarrierService: null,
+          },
+          1,
+        );
+        expect(updated).toMatchObject({
+          code: c.code,
+          name: "Renamed",
+          status: "INACTIVE",
+          defaultCarrierService: null,
+          version: 2,
+        });
+      });
+
+      it("rejects a stale version and an unknown customer on update", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer());
+        await repo.updateCustomer({ ...c, name: "First" }, 1);
+        await expect(repo.updateCustomer({ ...c, name: "Late" }, 1)).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        await expect(repo.updateCustomer({ ...c, id: randomUUID() }, 1)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+      });
+
+      it("stores an address with all its lines and reads it back", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer());
+        const a = address(c.id, {
+          type: "BILL",
+          lines: ["Accounts Payable", "12 Corniche Road", "Floor 3"],
+          region: "Alexandria",
+          postal: "21500",
+          isDefault: true,
+        });
+        const stored = await repo.insertAddress(a);
+        expect(stored).toMatchObject({
+          id: a.id,
+          customerId: c.id,
+          type: "BILL",
+          lines: a.lines,
+          city: "Alexandria",
+          region: "Alexandria",
+          postal: "21500",
+          country: "EG",
+          isDefault: true,
+          version: 1,
+        });
+        expect((await repo.getAddress(a.id))?.lines).toEqual(a.lines);
+        expect(await repo.getAddress(randomUUID())).toBeNull();
+      });
+
+      it("refuses an address for an unknown customer", async () => {
+        const repo = await factory();
+        await expect(repo.insertAddress(address(randomUUID()))).rejects.toBeInstanceOf(
+          RuleViolationError,
+        );
+      });
+
+      it("keeps one default address per customer and type: a new default demotes the old one", async () => {
+        const repo = await factory();
+        const [c, other] = [
+          await repo.insertCustomer(customer()),
+          await repo.insertCustomer(customer()),
+        ];
+        const ship1 = await repo.insertAddress(address(c.id, { isDefault: true }));
+        const bill1 = await repo.insertAddress(address(c.id, { type: "BILL", isDefault: true }));
+        const otherShip = await repo.insertAddress(address(other.id, { isDefault: true }));
+        const ship2 = await repo.insertAddress(address(c.id, { isDefault: true }));
+
+        expect(await defaults(repo, c.id, "SHIP")).toEqual([ship2.id]);
+        expect(await defaults(repo, c.id, "BILL")).toEqual([bill1.id]); // the other type is untouched
+        expect(await defaults(repo, other.id, "SHIP")).toEqual([otherShip.id]); // so is another customer
+        expect((await repo.getAddress(ship1.id))?.isDefault).toBe(false);
+      });
+
+      it("lists ship-to before bill-to, the default first, and can filter by type", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer());
+        const shipPlain = await repo.insertAddress(address(c.id, { city: "Plain" }));
+        const shipDefault = await repo.insertAddress(
+          address(c.id, { city: "Default", isDefault: true }),
+        );
+        const bill = await repo.insertAddress(address(c.id, { type: "BILL", city: "Bill" }));
+        expect((await repo.listAddresses(c.id)).map((a) => a.id)).toEqual([
+          bill.id,
+          shipDefault.id,
+          shipPlain.id,
+        ]);
+        expect((await repo.listAddresses(c.id, "SHIP")).map((a) => a.id)).toEqual([
+          shipDefault.id,
+          shipPlain.id,
+        ]);
+        expect(await repo.listAddresses(randomUUID())).toEqual([]);
+      });
+
+      it("replaces an address's fields and bumps the version, never changing its type or owner", async () => {
+        const repo = await factory();
+        const [c, other] = [
+          await repo.insertCustomer(customer()),
+          await repo.insertCustomer(customer()),
+        ];
+        const a = await repo.insertAddress(
+          address(c.id, { type: "SHIP", region: "Old", postal: "1" }),
+        );
+        const updated = await repo.updateAddress(
+          {
+            ...a,
+            customerId: other.id,
+            type: "BILL",
+            lines: ["New 1", "New 2"],
+            city: "Cairo",
+            region: null,
+            postal: null,
+            country: "US",
+            isDefault: false,
+          },
+          1,
+        );
+        expect(updated).toMatchObject({
+          id: a.id,
+          customerId: c.id,
+          type: "SHIP",
+          lines: ["New 1", "New 2"],
+          city: "Cairo",
+          region: null,
+          postal: null,
+          country: "US",
+          version: 2,
+        });
+      });
+
+      it("makes an updated address the default when asked, demoting the old default", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer());
+        const first = await repo.insertAddress(address(c.id, { isDefault: true }));
+        const second = await repo.insertAddress(address(c.id));
+        await repo.updateAddress({ ...second, isDefault: true }, 1);
+        expect(await defaults(repo, c.id, "SHIP")).toEqual([second.id]);
+        expect((await repo.getAddress(first.id))?.isDefault).toBe(false);
+      });
+
+      it("rejects a stale version or an unknown address on update, and a failed update demotes nothing", async () => {
+        const repo = await factory();
+        const c = await repo.insertCustomer(customer());
+        const first = await repo.insertAddress(address(c.id, { isDefault: true }));
+        const second = await repo.insertAddress(address(c.id));
+        await repo.updateAddress({ ...second, city: "Moved" }, 1);
+        await expect(repo.updateAddress({ ...second, isDefault: true }, 1)).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        await expect(
+          repo.updateAddress({ ...second, id: randomUUID(), isDefault: true }, 1),
+        ).rejects.toBeInstanceOf(NotFoundError);
+        expect(await defaults(repo, c.id, "SHIP")).toEqual([first.id]); // still the default
+      });
+
+      it("removes an address, only through its own customer", async () => {
+        const repo = await factory();
+        const [c, other] = [
+          await repo.insertCustomer(customer()),
+          await repo.insertCustomer(customer()),
+        ];
+        const a = await repo.insertAddress(address(c.id, { isDefault: true }));
+        await expect(repo.removeAddress(other.id, a.id)).rejects.toBeInstanceOf(NotFoundError);
+        await repo.removeAddress(c.id, a.id);
+        expect(await repo.getAddress(a.id)).toBeNull();
+        expect(await defaults(repo, c.id, "SHIP")).toEqual([]);
+        await expect(repo.removeAddress(c.id, a.id)).rejects.toBeInstanceOf(NotFoundError);
       });
     });
   });

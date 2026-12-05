@@ -1,6 +1,8 @@
 import type { Pool, PoolClient } from "pg";
 import type {
   CatalogRepository,
+  CustomerFilter,
+  CustomerPage,
   ItemFilter,
   ItemPage,
   SupplierFilter,
@@ -18,6 +20,10 @@ import type {
   Item,
   ItemBarcode,
   ItemCategory,
+  AddressType,
+  Customer,
+  CustomerAddress,
+  CustomerStatus,
   ItemStatus,
   ItemSupplier,
   ItemSupplierLink,
@@ -28,6 +34,8 @@ import type {
   Uom,
 } from "../domain/model.js";
 
+/** The only unique violation an address write can hit: the one-default-per-type index. */
+const DEFAULT_RACE = "the customer's default address was changed at the same time, try again";
 const UNIQUE_VIOLATION = "23505";
 const FOREIGN_KEY_VIOLATION = "23503";
 const CHECK_VIOLATION = "23514";
@@ -123,6 +131,46 @@ interface ItemSupplierLinkRow extends ItemSupplierRow {
   supplier_name: string;
   supplier_status: SupplierStatus;
 }
+
+interface CustomerRow extends AuditRow {
+  id: string;
+  code: string;
+  name: string;
+  status: CustomerStatus;
+  default_carrier_service: string | null;
+}
+const toCustomer = (r: CustomerRow): Customer => ({
+  id: r.id,
+  code: r.code,
+  name: r.name,
+  status: r.status,
+  defaultCarrierService: r.default_carrier_service,
+  ...audit(r),
+});
+
+interface AddressRow extends AuditRow {
+  id: string;
+  customer_id: string;
+  type: AddressType;
+  lines: string[];
+  city: string;
+  region: string | null;
+  postal: string | null;
+  country: string;
+  is_default: boolean;
+}
+const toAddress = (r: AddressRow): CustomerAddress => ({
+  id: r.id,
+  customerId: r.customer_id,
+  type: r.type,
+  lines: r.lines,
+  city: r.city,
+  region: r.region,
+  postal: r.postal,
+  country: r.country,
+  isDefault: r.is_default,
+  ...audit(r),
+});
 
 interface ItemRow extends AuditRow {
   id: string;
@@ -619,6 +667,185 @@ export class PgCatalogRepository implements CatalogRepository {
       [itemId, supplierId],
     );
     if ((res.rowCount ?? 0) === 0) throw new NotFoundError("supplier link");
+  }
+
+  // ---- customers
+
+  async insertCustomer(c: Customer): Promise<Customer> {
+    try {
+      const { rows } = await this.pool.query<CustomerRow>(
+        `INSERT INTO catalog.customer (id, code, name, status, default_carrier_service, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *`,
+        [c.id, c.code, c.name, c.status, c.defaultCarrierService, c.createdBy],
+      );
+      return toCustomer(first(rows));
+    } catch (e) {
+      return translate(
+        e,
+        "a customer with this code already exists",
+        "a referenced row does not exist",
+      );
+    }
+  }
+
+  async getCustomer(id: string): Promise<Customer | null> {
+    const { rows } = await this.pool.query<CustomerRow>(
+      "SELECT * FROM catalog.customer WHERE id = $1",
+      [id],
+    );
+    return rows[0] ? toCustomer(rows[0]) : null;
+  }
+
+  async getCustomerByCode(code: string): Promise<Customer | null> {
+    const { rows } = await this.pool.query<CustomerRow>(
+      "SELECT * FROM catalog.customer WHERE code = $1",
+      [code],
+    );
+    return rows[0] ? toCustomer(rows[0]) : null;
+  }
+
+  async listCustomers(f: CustomerFilter): Promise<CustomerPage> {
+    const { rows } = await this.pool.query<CustomerRow>(
+      `SELECT * FROM catalog.customer
+        WHERE ($1::text IS NULL OR status = $1)
+          AND ($2::text IS NULL OR code COLLATE "C" > $2)
+        ORDER BY code COLLATE "C"
+        LIMIT $3`,
+      [f.status ?? null, f.after ?? null, f.limit + 1],
+    );
+    const items = rows.slice(0, f.limit).map(toCustomer);
+    const last = items[items.length - 1];
+    return { items, nextAfter: rows.length > f.limit && last ? last.code : null };
+  }
+
+  async updateCustomer(c: Customer, expectedVersion: number): Promise<Customer> {
+    try {
+      const { rows } = await this.pool.query<CustomerRow>(
+        `UPDATE catalog.customer
+            SET name = $2, status = $3, default_carrier_service = $4,
+                updated_by = $5, updated_at = now(), version = version + 1
+          WHERE id = $1 AND version = $6
+          RETURNING *`,
+        [c.id, c.name, c.status, c.defaultCarrierService, c.updatedBy, expectedVersion],
+      );
+      if (rows[0]) return toCustomer(rows[0]);
+    } catch (e) {
+      translate(e, "a customer with this code already exists", "a referenced row does not exist");
+    }
+    throw await this.staleOrMissing("catalog.customer", c.id, "customer", expectedVersion);
+  }
+
+  async insertAddress(a: CustomerAddress): Promise<CustomerAddress> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (a.isDefault) await this.demoteDefaults(client, a.customerId, a.type, a.id, a.createdBy);
+      const { rows } = await client.query<AddressRow>(
+        `INSERT INTO catalog.customer_address
+           (id, customer_id, type, lines, city, region, postal, country, is_default, created_by)
+         VALUES ($1, $2, $3, $4::text[], $5, $6, $7, $8, $9, $10)
+         RETURNING *`,
+        [
+          a.id,
+          a.customerId,
+          a.type,
+          a.lines,
+          a.city,
+          a.region,
+          a.postal,
+          a.country,
+          a.isDefault,
+          a.createdBy,
+        ],
+      );
+      await client.query("COMMIT");
+      return toAddress(first(rows));
+    } catch (e) {
+      await client.query("ROLLBACK");
+      return translate(e, DEFAULT_RACE, "the customer does not exist");
+    } finally {
+      client.release();
+    }
+  }
+
+  async getAddress(id: string): Promise<CustomerAddress | null> {
+    const { rows } = await this.pool.query<AddressRow>(
+      "SELECT * FROM catalog.customer_address WHERE id = $1",
+      [id],
+    );
+    return rows[0] ? toAddress(rows[0]) : null;
+  }
+
+  async listAddresses(customerId: string, type?: AddressType): Promise<CustomerAddress[]> {
+    const { rows } = await this.pool.query<AddressRow>(
+      `SELECT * FROM catalog.customer_address
+        WHERE customer_id = $1 AND ($2::text IS NULL OR type = $2)
+        ORDER BY type, is_default DESC, created_at, id`,
+      [customerId, type ?? null],
+    );
+    return rows.map(toAddress);
+  }
+
+  async updateAddress(a: CustomerAddress, expectedVersion: number): Promise<CustomerAddress> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (a.isDefault) await this.demoteDefaults(client, a.customerId, a.type, a.id, a.updatedBy);
+      const { rows } = await client.query<AddressRow>(
+        `UPDATE catalog.customer_address
+            SET lines = $2::text[], city = $3, region = $4, postal = $5, country = $6, is_default = $7,
+                updated_by = $8, updated_at = now(), version = version + 1
+          WHERE id = $1 AND version = $9
+          RETURNING *`,
+        [
+          a.id,
+          a.lines,
+          a.city,
+          a.region,
+          a.postal,
+          a.country,
+          a.isDefault,
+          a.updatedBy,
+          expectedVersion,
+        ],
+      );
+      if (rows[0]) {
+        await client.query("COMMIT");
+        return toAddress(rows[0]);
+      }
+      await client.query("ROLLBACK"); // also undoes the demotion above
+    } catch (e) {
+      await client.query("ROLLBACK");
+      translate(e, DEFAULT_RACE, "the customer does not exist");
+    } finally {
+      client.release();
+    }
+    throw await this.staleOrMissing("catalog.customer_address", a.id, "address", expectedVersion);
+  }
+
+  async removeAddress(customerId: string, addressId: string): Promise<void> {
+    const res = await this.pool.query(
+      "DELETE FROM catalog.customer_address WHERE id = $1 AND customer_id = $2",
+      [addressId, customerId],
+    );
+    if ((res.rowCount ?? 0) === 0) throw new NotFoundError("address");
+  }
+
+  /** Makes every other default address of this customer and type an ordinary one. */
+  private async demoteDefaults(
+    client: PoolClient,
+    customerId: string,
+    type: AddressType,
+    exceptId: string,
+    by: string | null,
+  ): Promise<void> {
+    await client.query(
+      `UPDATE catalog.customer_address
+          SET is_default = false, updated_by = $4, updated_at = now(), version = version + 1
+        WHERE customer_id = $1 AND type = $2 AND is_default AND id <> $3`,
+      [customerId, type, exceptId, by],
+    );
   }
 
   private async mustGetItem(id: string): Promise<Item> {

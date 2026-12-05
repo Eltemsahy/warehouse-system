@@ -33,6 +33,26 @@ export interface CatalogSupplierView {
   leadTimeDays: number | null;
 }
 
+/** What other modules may know about a customer (sales orders carry its code). */
+export interface CatalogCustomerView {
+  id: string;
+  code: string;
+  name: string;
+  isActive: boolean;
+  defaultCarrierService: string | null;
+}
+
+/** A customer's address, as copied onto an order. */
+export interface CatalogAddressView {
+  id: string;
+  type: "SHIP" | "BILL";
+  lines: string[];
+  city: string;
+  region: string | null;
+  postal: string | null;
+  country: string;
+}
+
 /** The module's public, read-only queries (Implementation Plan P1-4, used by P1-5). */
 export class CatalogQueries {
   constructor(private repo: CatalogRepository) {}
@@ -65,6 +85,43 @@ export class CatalogQueries {
   /** True when the supplier exists and is active: the test for taking a new order. */
   async supplierExists(code: string): Promise<boolean> {
     return (await this.repo.getSupplierByCode(code))?.status === "ACTIVE";
+  }
+
+  /** Exact, case-sensitive customer code match (ADR 0004). */
+  async getCustomer(code: string): Promise<CatalogCustomerView | null> {
+    const c = await this.repo.getCustomerByCode(code);
+    return c
+      ? {
+          id: c.id,
+          code: c.code,
+          name: c.name,
+          isActive: c.status === "ACTIVE",
+          defaultCarrierService: c.defaultCarrierService,
+        }
+      : null;
+  }
+
+  /** True when the customer exists and is active: the test for taking a new order. */
+  async customerExists(code: string): Promise<boolean> {
+    return (await this.repo.getCustomerByCode(code))?.status === "ACTIVE";
+  }
+
+  /** The customer's default address of this type, or null when there is none. */
+  async getDefaultAddress(code: string, type: "SHIP" | "BILL"): Promise<CatalogAddressView | null> {
+    const customer = await this.repo.getCustomerByCode(code);
+    if (!customer) return null;
+    const a = (await this.repo.listAddresses(customer.id, type)).find((x) => x.isDefault);
+    return a
+      ? {
+          id: a.id,
+          type: a.type,
+          lines: a.lines,
+          city: a.city,
+          region: a.region,
+          postal: a.postal,
+          country: a.country,
+        }
+      : null;
   }
 
   async resolveBarcode(barcode: string): Promise<ScannedBarcodeView | null> {

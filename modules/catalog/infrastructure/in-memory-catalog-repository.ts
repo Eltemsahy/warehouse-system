@@ -1,6 +1,8 @@
 import { newId } from "../../../shared/kernel/index.js";
 import type {
   CatalogRepository,
+  CustomerFilter,
+  CustomerPage,
   ItemFilter,
   ItemPage,
   SupplierFilter,
@@ -11,6 +13,9 @@ import {
   DEFAULT_UOMS,
   type Item,
   type ItemBarcode,
+  type AddressType,
+  type Customer,
+  type CustomerAddress,
   type ItemCategory,
   type ItemSupplier,
   type ItemSupplierLink,
@@ -35,6 +40,8 @@ export class InMemoryCatalogRepository implements CatalogRepository {
   private itemUoms = new Map<string, ItemUom>();
   private barcodes = new Map<string, ItemBarcode>();
   private suppliers = new Map<string, Supplier>();
+  private customers = new Map<string, Customer>();
+  private addresses = new Map<string, CustomerAddress>();
   private itemSuppliers = new Map<string, ItemSupplier>();
 
   /** `seed` loads the same units of measure that migration 007 inserts. */
@@ -337,6 +344,113 @@ export class InMemoryCatalogRepository implements CatalogRepository {
     );
     if (!link) throw new NotFoundError("supplier link");
     this.itemSuppliers.delete(link.id);
+  }
+
+  // ---- customers
+
+  async insertCustomer(c: Customer) {
+    if ([...this.customers.values()].some((x) => lower(x.code) === lower(c.code))) {
+      throw new ConflictError("a customer with this code already exists");
+    }
+    return this.store(this.customers, { ...copy(c), ...this.fresh() });
+  }
+
+  async getCustomer(id: string) {
+    const c = this.customers.get(id);
+    return c ? copy(c) : null;
+  }
+
+  async getCustomerByCode(code: string) {
+    for (const c of this.customers.values()) if (c.code === code) return copy(c);
+    return null;
+  }
+
+  async listCustomers(f: CustomerFilter): Promise<CustomerPage> {
+    const rows = [...this.customers.values()]
+      .filter((c) => f.status === undefined || c.status === f.status)
+      .filter((c) => f.after === undefined || c.code > f.after)
+      .sort(byKey((c) => c.code));
+    const items = rows.slice(0, f.limit).map(copy);
+    const last = items[items.length - 1];
+    return { items, nextAfter: rows.length > f.limit && last ? last.code : null };
+  }
+
+  async updateCustomer(c: Customer, expectedVersion: number) {
+    const current = this.requireVersion(this.customers, c.id, "customer", expectedVersion);
+    return this.store(this.customers, {
+      ...current,
+      name: c.name,
+      status: c.status,
+      defaultCarrierService: c.defaultCarrierService,
+      ...this.touched(c.updatedBy, current.version),
+    });
+  }
+
+  async insertAddress(a: CustomerAddress) {
+    if (!this.customers.has(a.customerId))
+      throw new RuleViolationError("the customer does not exist");
+    if (a.isDefault) this.demoteDefaults(a.customerId, a.type, a.id, a.updatedBy ?? a.createdBy);
+    return this.store(this.addresses, { ...copy(a), ...this.fresh() });
+  }
+
+  async getAddress(id: string) {
+    const a = this.addresses.get(id);
+    return a ? copy(a) : null;
+  }
+
+  async listAddresses(customerId: string, type?: AddressType) {
+    return [...this.addresses.values()]
+      .filter((a) => a.customerId === customerId && (type === undefined || a.type === type))
+      .sort(
+        (a, b) =>
+          (a.type < b.type ? -1 : a.type > b.type ? 1 : 0) ||
+          Number(b.isDefault) - Number(a.isDefault),
+      )
+      .map(copy);
+  }
+
+  async updateAddress(a: CustomerAddress, expectedVersion: number) {
+    const current = this.requireVersion(this.addresses, a.id, "address", expectedVersion);
+    if (a.isDefault) this.demoteDefaults(current.customerId, current.type, current.id, a.updatedBy);
+    return this.store(this.addresses, {
+      ...current,
+      lines: [...a.lines],
+      city: a.city,
+      region: a.region,
+      postal: a.postal,
+      country: a.country,
+      isDefault: a.isDefault,
+      ...this.touched(a.updatedBy, current.version),
+    });
+  }
+
+  async removeAddress(customerId: string, addressId: string) {
+    const a = this.addresses.get(addressId);
+    if (!a || a.customerId !== customerId) throw new NotFoundError("address");
+    this.addresses.delete(addressId);
+  }
+
+  /** Makes every other default address of this customer and type an ordinary one. */
+  private demoteDefaults(
+    customerId: string,
+    type: AddressType,
+    exceptId: string,
+    by: string | null,
+  ) {
+    for (const other of this.addresses.values()) {
+      if (
+        other.customerId === customerId &&
+        other.type === type &&
+        other.isDefault &&
+        other.id !== exceptId
+      ) {
+        this.addresses.set(other.id, {
+          ...other,
+          isDefault: false,
+          ...this.touched(by, other.version),
+        });
+      }
+    }
   }
 
   // ---- helpers

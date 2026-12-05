@@ -2,6 +2,10 @@ import type {
   Item,
   ItemBarcode,
   ItemCategory,
+  AddressType,
+  Customer,
+  CustomerAddress,
+  CustomerStatus,
   ItemStatus,
   ItemSupplier,
   ItemSupplierLink,
@@ -22,6 +26,19 @@ export interface ItemFilter {
 
 export interface ItemPage {
   items: Item[];
+  /** Pass as `after` to get the next page; null on the last page. */
+  nextAfter: string | null;
+}
+
+export interface CustomerFilter {
+  status?: CustomerStatus;
+  /** Keyset pagination: only customers whose code sorts after this one. */
+  after?: string;
+  limit: number;
+}
+
+export interface CustomerPage {
+  items: Customer[];
   /** Pass as `after` to get the next page; null on the last page. */
   nextAfter: string | null;
 }
@@ -108,4 +125,30 @@ export interface CatalogRepository {
   listItemSuppliers(itemId: string): Promise<ItemSupplierLink[]>;
   /** NotFoundError when the pair is not linked. */
   removeItemSupplier(itemId: string, supplierId: string): Promise<void>;
+
+  insertCustomer(c: Customer): Promise<Customer>;
+  getCustomer(id: string): Promise<Customer | null>;
+  /** Exact, case-sensitive match on the code (ADR 0004). */
+  getCustomerByCode(code: string): Promise<Customer | null>;
+  /** Ordered by code. */
+  listCustomers(filter: CustomerFilter): Promise<CustomerPage>;
+  /** Only the name, the status and the default carrier service can change. */
+  updateCustomer(c: Customer, expectedVersion: number): Promise<Customer>;
+
+  /**
+   * Stores an address. A default address makes the customer's previous default of the same type
+   * an ordinary one, in the same step. RuleViolationError when the customer does not exist;
+   * ConflictError when another request made a different address the default at the same moment.
+   */
+  insertAddress(a: CustomerAddress): Promise<CustomerAddress>;
+  getAddress(id: string): Promise<CustomerAddress | null>;
+  /** Ship-to before bill-to, the default first, then in the order they were added. */
+  listAddresses(customerId: string, type?: AddressType): Promise<CustomerAddress[]>;
+  /**
+   * Replaces lines, city, region, postal, country and the default flag (the type and the owner
+   * never change), with the same default handling as `insertAddress`.
+   */
+  updateAddress(a: CustomerAddress, expectedVersion: number): Promise<CustomerAddress>;
+  /** NotFoundError when the customer has no such address. */
+  removeAddress(customerId: string, addressId: string): Promise<void>;
 }

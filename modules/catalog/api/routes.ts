@@ -8,6 +8,7 @@ import type {
 } from "../application/barcode-service.js";
 import type { CategoryService, CategoryView } from "../application/category-service.js";
 import type { ItemDetail, ItemService, ItemView } from "../application/item-service.js";
+import type { CustomerService } from "../application/customer-service.js";
 import type { SupplierService } from "../application/supplier-service.js";
 import type { UomService } from "../application/uom-service.js";
 import { ConflictError, NotFoundError, type CatalogError } from "../domain/errors.js";
@@ -18,7 +19,11 @@ import {
   CODE_MESSAGE,
   CODE_PATTERN,
   ITEM_STATUSES,
+  ADDRESS_TYPES,
+  CUSTOMER_STATUSES,
   SUPPLIER_STATUSES,
+  type Customer,
+  type CustomerAddress,
   type ItemSupplierLink,
   type ItemUom,
   type Supplier,
@@ -127,6 +132,53 @@ const linkSupplier = z
   })
   .strict();
 
+const customerParams = z.object({ code });
+const addressParams = z.object({ code, addressId: z.string().uuid() });
+const addressLine = z.string().min(1).max(100);
+const addressFields = {
+  lines: z.array(addressLine).min(1).max(4),
+  city: z.string().min(1).max(100),
+  region: z.string().min(1).max(100).nullable().optional(),
+  postal: z.string().min(1).max(20).nullable().optional(),
+  country: z.string().length(2),
+};
+const carrierService = code.nullable().optional();
+const createCustomer = z
+  .object({ code, name: z.string().min(1).max(120), defaultCarrierService: carrierService })
+  .strict();
+const updateCustomer = z
+  .object({
+    version,
+    name: z.string().min(1).max(120).optional(),
+    status: z.enum(CUSTOMER_STATUSES).optional(),
+    defaultCarrierService: carrierService,
+  })
+  .strict()
+  .refine(hasChanges, "nothing to update");
+const listCustomersQuery = z
+  .object({
+    status: z.enum(CUSTOMER_STATUSES).optional(),
+    after: code.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
+const addAddress = z
+  .object({ type: z.enum(ADDRESS_TYPES), ...addressFields, isDefault: z.boolean().optional() })
+  .strict();
+const updateAddress = z
+  .object({
+    version,
+    lines: addressFields.lines.optional(),
+    city: addressFields.city.optional(),
+    region: addressFields.region,
+    postal: addressFields.postal,
+    country: addressFields.country.optional(),
+    isDefault: z.boolean().optional(),
+  })
+  .strict()
+  .refine(hasChanges, "nothing to update");
+const listAddressesQuery = z.object({ type: z.enum(ADDRESS_TYPES).optional() }).strict();
+
 const createCategory = z
   .object({ code, name: z.string().min(1).max(120), parent: code.nullable().optional() })
   .strict();
@@ -205,6 +257,28 @@ const presentItemSupplier = (l: ItemSupplierLink) => ({
   version: l.version,
 });
 
+const presentCustomer = (c: Customer) => ({
+  code: c.code,
+  name: c.name,
+  status: c.status,
+  defaultCarrierService: c.defaultCarrierService,
+  createdAt: c.createdAt,
+  updatedAt: c.updatedAt,
+  version: c.version,
+});
+
+const presentAddress = (a: CustomerAddress) => ({
+  id: a.id,
+  type: a.type,
+  lines: a.lines,
+  city: a.city,
+  region: a.region,
+  postal: a.postal,
+  country: a.country,
+  isDefault: a.isDefault,
+  version: a.version,
+});
+
 function statusOf(error: CatalogError): number {
   if (error instanceof NotFoundError) return 404;
   if (error instanceof ConflictError) return 409;
@@ -227,6 +301,7 @@ export interface CatalogRouteDeps {
   uoms: UomService;
   barcodes: BarcodeService;
   suppliers: SupplierService;
+  customers: CustomerService;
 }
 
 /**
@@ -423,6 +498,89 @@ export function catalogRoutes(deps: CatalogRouteDeps) {
     const params = itemSupplierParams.safeParse(req.params);
     if (!params.success) return res.status(400).json(params.error.flatten());
     const result = await deps.suppliers.unlink(params.data.sku, params.data.supplierCode);
+    if (result.ok) return res.status(204).end();
+    return res.status(statusOf(result.error)).json({ error: result.error.message });
+  });
+
+  // ---- customers and their addresses (CAT-6)
+
+  r.post("/customers", async (req, res) => {
+    const body = createCustomer.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(res, await deps.customers.create(body.data), 201, presentCustomer);
+  });
+
+  r.get("/customers", async (req, res) => {
+    const query = listCustomersQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json(query.error.flatten());
+    const page = await deps.customers.list(query.data);
+    return res.json({ items: page.items.map(presentCustomer), nextAfter: page.nextAfter });
+  });
+
+  r.get("/customers/:code", async (req, res) => {
+    const params = customerParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    return send(res, await deps.customers.get(params.data.code), 200, presentCustomer);
+  });
+
+  r.patch("/customers/:code", async (req, res) => {
+    const params = customerParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = updateCustomer.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await deps.customers.update(params.data.code, body.data),
+      200,
+      presentCustomer,
+    );
+  });
+
+  r.get("/customers/:code/addresses", async (req, res) => {
+    const params = customerParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const query = listAddressesQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json(query.error.flatten());
+    return send(
+      res,
+      await deps.customers.listAddresses(params.data.code, query.data.type),
+      200,
+      (list) => ({
+        items: list.map(presentAddress),
+      }),
+    );
+  });
+
+  r.post("/customers/:code/addresses", async (req, res) => {
+    const params = customerParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = addAddress.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await deps.customers.addAddress(params.data.code, body.data),
+      201,
+      presentAddress,
+    );
+  });
+
+  r.patch("/customers/:code/addresses/:addressId", async (req, res) => {
+    const params = addressParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = updateAddress.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    const result = await deps.customers.updateAddress(
+      params.data.code,
+      params.data.addressId,
+      body.data,
+    );
+    return send(res, result, 200, presentAddress);
+  });
+
+  r.delete("/customers/:code/addresses/:addressId", async (req, res) => {
+    const params = addressParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const result = await deps.customers.removeAddress(params.data.code, params.data.addressId);
     if (result.ok) return res.status(204).end();
     return res.status(statusOf(result.error)).json({ error: result.error.message });
   });
