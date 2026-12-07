@@ -30,6 +30,7 @@ What exists today:
 - **Inventory:** stock adjustments, transfers and balances, per warehouse, on an append-only movement ledger that only accepts known, active SKUs, locations and warehouses (see `docs/adr/0002-inventory-ledger.md` and `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Locations:** warehouses, zones and locations, with location types, capacity and storage classes. Codes are unique per warehouse and never change (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Catalog:** items with their units of measure, barcodes, categories and units of measure; suppliers (with the items they supply, one primary per item); customers with ship-to and bill-to addresses (one default per type). A SKU is unique and never changes, and an item's base unit never changes (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
+- **Inbound:** orders (purchase orders and transfers) with numbered lines, expected dates and external references; the ASN, receiving and putaway follow.
 - **Reliable events:** a transactional outbox delivers `inventory.StockAdjusted` and `inventory.StockTransferred` after commit, with retries and a dead-letter store.
 - **Safe retries:** mutating requests accept an `Idempotency-Key`, so a retried request never writes twice.
 - **Operations:** liveness and readiness endpoints, graceful shutdown, a nightly ledger integrity check, and a production Docker image that migrates before it serves.
@@ -314,26 +315,31 @@ curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/locations/warehous
 
 ### Catalog
 
-| Method            | Path                                            | Purpose                                                                         |
-| ----------------- | ----------------------------------------------- | ------------------------------------------------------------------------------- |
-| `POST`, `GET`     | `/catalog/items`                                | Create an item (its base unit is created for you); list with filters and paging |
-| `GET`, `PATCH`    | `/catalog/items/:sku`                           | Read an item with its units; update it                                          |
-| `GET`, `POST`     | `/catalog/items/:sku/units`                     | List or add the item's units (case, pallet, ...)                                |
-| `PATCH`           | `/catalog/items/:sku/units/:uom`                | Change a unit's quantity or dimensions                                          |
-| `GET`, `POST`     | `/catalog/items/:sku/barcodes`                  | List or add the item's barcodes (each identifies one unit)                      |
-| `DELETE`          | `/catalog/items/:sku/barcodes/:barcode`         | Remove a barcode                                                                |
-| `GET`             | `/catalog/barcodes/:barcode`                    | Scan: which item, unit and quantity does this barcode stand for?                |
-| `POST`, `GET`     | `/catalog/suppliers`                            | Create a supplier; list with filters and paging                                 |
-| `GET`, `PATCH`    | `/catalog/suppliers/:code`                      | Read a supplier; change its name, status or lead time                           |
-| `GET`             | `/catalog/items/:sku/suppliers`                 | The item's suppliers, the primary one first                                     |
-| `PUT`, `DELETE`   | `/catalog/items/:sku/suppliers/:supplierCode`   | Link a supplier to the item (or change the link); unlink it                     |
-| `POST`, `GET`     | `/catalog/customers`                            | Create a customer; list with filters and paging                                 |
-| `GET`, `PATCH`    | `/catalog/customers/:code`                      | Read a customer; change its name, status or default carrier service             |
-| `GET`, `POST`     | `/catalog/customers/:code/addresses`            | List a customer's addresses (filter by type); add one                           |
-| `PATCH`, `DELETE` | `/catalog/customers/:code/addresses/:addressId` | Edit an address in place; remove it                                             |
-| `GET`, `POST`     | `/catalog/categories`                           | List or create categories (a tree)                                              |
-| `PATCH`           | `/catalog/categories/:code`                     | Rename a category                                                               |
-| `GET`, `POST`     | `/catalog/uoms`                                 | List or add units of measure (EA, CS and PL are seeded)                         |
+| Method            | Path                                                            | Purpose                                                                                              |
+| ----------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `POST`, `GET`     | `/catalog/items`                                                | Create an item (its base unit is created for you); list with filters and paging                      |
+| `GET`, `PATCH`    | `/catalog/items/:sku`                                           | Read an item with its units; update it                                                               |
+| `GET`, `POST`     | `/catalog/items/:sku/units`                                     | List or add the item's units (case, pallet, ...)                                                     |
+| `PATCH`           | `/catalog/items/:sku/units/:uom`                                | Change a unit's quantity or dimensions                                                               |
+| `GET`, `POST`     | `/catalog/items/:sku/barcodes`                                  | List or add the item's barcodes (each identifies one unit)                                           |
+| `DELETE`          | `/catalog/items/:sku/barcodes/:barcode`                         | Remove a barcode                                                                                     |
+| `GET`             | `/catalog/barcodes/:barcode`                                    | Scan: which item, unit and quantity does this barcode stand for?                                     |
+| `POST`, `GET`     | `/catalog/suppliers`                                            | Create a supplier; list with filters and paging                                                      |
+| `GET`, `PATCH`    | `/catalog/suppliers/:code`                                      | Read a supplier; change its name, status or lead time                                                |
+| `GET`             | `/catalog/items/:sku/suppliers`                                 | The item's suppliers, the primary one first                                                          |
+| `PUT`, `DELETE`   | `/catalog/items/:sku/suppliers/:supplierCode`                   | Link a supplier to the item (or change the link); unlink it                                          |
+| `POST`, `GET`     | `/catalog/customers`                                            | Create a customer; list with filters and paging                                                      |
+| `GET`, `PATCH`    | `/catalog/customers/:code`                                      | Read a customer; change its name, status or default carrier service                                  |
+| `GET`, `POST`     | `/catalog/customers/:code/addresses`                            | List a customer's addresses (filter by type); add one                                                |
+| `PATCH`, `DELETE` | `/catalog/customers/:code/addresses/:addressId`                 | Edit an address in place; remove it                                                                  |
+| `POST`, `GET`     | `/inbound/warehouses/:warehouseId/orders`                       | Create an inbound order with its lines; list a warehouse's orders (filter by status, type, supplier) |
+| `GET`, `PATCH`    | `/inbound/warehouses/:warehouseId/orders/:number`               | Read an order with its lines; change its expected date or external reference                         |
+| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/cancel`        | Cancel an order that is still expected or arriving                                                   |
+| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/lines`         | Add a line (while the order is expected)                                                             |
+| `PATCH`, `DELETE` | `/inbound/warehouses/:warehouseId/orders/:number/lines/:lineNo` | Change a line's unit or quantity; remove it (`?version=`)                                            |
+| `GET`, `POST`     | `/catalog/categories`                                           | List or create categories (a tree)                                                                   |
+| `PATCH`           | `/catalog/categories/:code`                                     | Rename a category                                                                                    |
+| `GET`, `POST`     | `/catalog/uoms`                                                 | List or add units of measure (EA, CS and PL are seeded)                                              |
 
 Updates (`PATCH`) must send the `version` you last read; a stale one gives `409`. SKUs, codes and an item's base unit can never be changed, and neither can the tracking flags (`isLotTracked`, `isSerialTracked`, `hasExpiry`) once the item exists: a body that contains them is rejected with `400`. Retire an item with `"status": "INACTIVE"`. Stock is counted in whole numbers of the base unit, and each unit says how many base units it holds (`qtyInBase`; the base unit is always 1). A barcode identifies an item in one unit, so scanning a case barcode returns the item and `qtyInBase` 12. Barcodes match exactly (case-sensitive), are unique across all items, cannot be edited (remove and add instead), and an inactive item still scans, with its status shown. Percent-encode a `/` inside a SKU or barcode when you put it in a URL.
 
