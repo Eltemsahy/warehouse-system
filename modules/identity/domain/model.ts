@@ -121,6 +121,8 @@ export const PERMISSIONS: readonly Permission[] = [
   "inventory.adjust",
   "inventory.transfer",
   "audit.read",
+  "inbound.read",
+  "inbound.manage",
 ].map(permission);
 
 const role = (
@@ -153,6 +155,8 @@ export const SYSTEM_ROLES: readonly Role[] = [
     "Runs a warehouse: master data, stock changes and monitoring.",
     [
       "identity.users.read",
+      "inbound.read",
+      "inbound.manage",
       "locations.read",
       "locations.manage",
       "catalog.read",
@@ -162,6 +166,7 @@ export const SYSTEM_ROLES: readonly Role[] = [
     ],
   ),
   role("INVENTORY_CONTROLLER", "Inventory controller", "Adjusts and transfers stock.", [
+    "inbound.read",
     "locations.read",
     "catalog.read",
     "inventory.read",
@@ -169,11 +174,13 @@ export const SYSTEM_ROLES: readonly Role[] = [
     "inventory.transfer",
   ]),
   role("RECEIVER", "Receiver", "Checks in received goods.", [
+    "inbound.read",
     "locations.read",
     "catalog.read",
     "inventory.read",
   ]),
   role("PUTAWAY_OPERATOR", "Putaway operator", "Moves received goods to storage locations.", [
+    "inbound.read",
     "locations.read",
     "catalog.read",
     "inventory.read",

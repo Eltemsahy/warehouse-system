@@ -53,6 +53,13 @@ export interface CatalogAddressView {
   country: string;
 }
 
+/** One unit of measure an item can be handled in, and how many base units it holds. */
+export interface CatalogItemUnitView {
+  /** Unit of measure code, for example "CS". */
+  uom: string;
+  qtyInBase: number;
+}
+
 /** The module's public, read-only queries (Implementation Plan P1-4, used by P1-5). */
 export class CatalogQueries {
   constructor(private repo: CatalogRepository) {}
@@ -61,6 +68,16 @@ export class CatalogQueries {
   async getItem(sku: string): Promise<CatalogItemView | null> {
     const item = await this.repo.getItemBySku(sku);
     return item ? toView(item) : null;
+  }
+
+  /** The units the item can be handled in (its base unit has qtyInBase 1), or null for an unknown SKU. */
+  async getItemUnits(sku: string): Promise<CatalogItemUnitView[] | null> {
+    const item = await this.repo.getItemBySku(sku);
+    if (!item) return null;
+    return (await this.repo.listItemUoms(item.id)).map((u) => ({
+      uom: u.uom.code,
+      qtyInBase: u.qtyInBase,
+    }));
   }
 
   /** True when the SKU exists and the item is active. */

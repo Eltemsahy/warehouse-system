@@ -32,6 +32,8 @@ export function createCatalogModule(deps: { repository?: CatalogRepository } = {
     getItem: (sku: string) => queries.getItem(sku),
     /** True when the SKU exists and the item is active. */
     exists: (sku: string) => queries.exists(sku),
+    /** The units an item can be handled in, or null for an unknown SKU. */
+    getItemUnits: (sku: string) => queries.getItemUnits(sku),
     /** Exact, case-sensitive supplier code match. */
     getSupplier: (code: string) => queries.getSupplier(code),
     /** True when the supplier exists and is active. */
@@ -52,6 +54,7 @@ export type { CatalogRepository } from "./application/ports.js";
 export type {
   CatalogAddressView,
   CatalogCustomerView,
+  CatalogItemUnitView,
   CatalogItemView,
   CatalogSupplierView,
   ScannedBarcodeView,
