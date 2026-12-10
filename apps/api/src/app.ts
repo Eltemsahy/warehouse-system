@@ -26,6 +26,12 @@ import {
   PgCatalogRepository,
 } from "../../../modules/catalog/index.js";
 import {
+  createInboundModule,
+  InMemoryInboundRepository,
+  MasterDataDirectory,
+  PgInboundRepository,
+} from "../../../modules/inbound/index.js";
+import {
   ADMIN_ROLE,
   createIdentityModule,
   InMemoryIdentityRepository,
@@ -67,6 +73,7 @@ function createPersistence() {
       identityRepository: new PgIdentityRepository(pool),
       sessionRepository: new PgSessionRepository(pool),
       auditTrail: new PgAuditTrail(pool),
+      inboundRepository: new PgInboundRepository(pool),
       readiness,
     };
   }
@@ -82,6 +89,7 @@ function createPersistence() {
     identityRepository: new InMemoryIdentityRepository(),
     sessionRepository: new InMemorySessionRepository(),
     auditTrail: new InMemoryAuditTrail(),
+    inboundRepository: new InMemoryInboundRepository(),
     readiness,
   };
 }
@@ -108,6 +116,7 @@ export function buildApp() {
     identityRepository,
     sessionRepository,
     auditTrail,
+    inboundRepository,
     readiness,
   } = createPersistence();
 
@@ -122,6 +131,12 @@ export function buildApp() {
     repository: identityRepository,
     sessions: sessionRepository,
     warehouses: { exists: async (id) => (await locations.getWarehouse(id)) !== null },
+  });
+
+  // Inbound checks warehouses, suppliers and items through the other modules' public queries.
+  const inbound = createInboundModule({
+    repository: inboundRepository,
+    masterData: new MasterDataDirectory(locations, catalog, catalog),
   });
 
   // Nothing below this line is reachable without passing the rules in access-rules.ts: a valid
@@ -162,6 +177,7 @@ export function buildApp() {
   app.use("/inventory", inventory.router);
   app.use("/locations", locations.router);
   app.use("/catalog", catalog.router);
+  app.use("/inbound", inbound.router);
   app.use("/identity", identity.router);
   app.use("/audit", auditRoutes(auditTrail));
 

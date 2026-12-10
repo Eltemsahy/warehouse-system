@@ -86,6 +86,29 @@ export const catalogRules: Rule[] = [
   get("/catalog/barcodes/:barcode", "catalog.read"),
 ];
 
+const I = "warehouseId";
+
+export const inboundRules: Rule[] = [
+  write("POST", "/inbound/warehouses/:warehouseId/orders", "inbound.manage", I),
+  get("/inbound/warehouses/:warehouseId/orders", "inbound.read", I),
+  get("/inbound/warehouses/:warehouseId/orders/:number", "inbound.read", I),
+  write("PATCH", "/inbound/warehouses/:warehouseId/orders/:number", "inbound.manage", I),
+  write("POST", "/inbound/warehouses/:warehouseId/orders/:number/cancel", "inbound.manage", I),
+  write("POST", "/inbound/warehouses/:warehouseId/orders/:number/lines", "inbound.manage", I),
+  write(
+    "PATCH",
+    "/inbound/warehouses/:warehouseId/orders/:number/lines/:lineNo",
+    "inbound.manage",
+    I,
+  ),
+  write(
+    "DELETE",
+    "/inbound/warehouses/:warehouseId/orders/:number/lines/:lineNo",
+    "inbound.manage",
+    I,
+  ),
+];
+
 export const identityRules: Rule[] = [
   { method: "POST", path: "/identity/login", access: "public" },
   // The caller's own session, profile and password: any signed-in user.
@@ -119,6 +142,7 @@ export const accessRules: Rule[] = [
   ...inventoryRules,
   ...locationsRules,
   ...catalogRules,
+  ...inboundRules,
   ...identityRules,
   ...auditRules,
 ];
