@@ -6,6 +6,7 @@ import { InMemoryAuditTrail } from "../../shared/audit/index.js";
 import { InMemoryOutbox } from "../../shared/events/index.js";
 import { createCatalogModule, InMemoryCatalogRepository } from "../../modules/catalog/index.js";
 import { createIdentityModule } from "../../modules/identity/index.js";
+import { createInboundModule } from "../../modules/inbound/index.js";
 import {
   createInventoryModule,
   InMemoryLedger,
@@ -52,11 +53,19 @@ const inventory = createInventoryModule({
   references: new MasterDataReferences(locations, catalog),
 });
 const identity = createIdentityModule();
+const inbound = createInboundModule({
+  masterData: {
+    warehouse: async () => null,
+    supplier: async () => null,
+    item: async () => null,
+  },
+});
 
 const routes: Route[] = [
   ...routesOf(inventory.router, "/inventory"),
   ...routesOf(locations.router, "/locations"),
   ...routesOf(catalog.router, "/catalog"),
+  ...routesOf(inbound.router, "/inbound"),
   ...routesOf(identity.router, "/identity"),
   ...routesOf(auditRoutes(new InMemoryAuditTrail()), "/audit"),
 ];

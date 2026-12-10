@@ -83,7 +83,7 @@ describe("the rule table", () => {
 
   it("scopes every inventory and locations route that names a warehouse", () => {
     const named = accessRules.filter(
-      (r) => /^\/(inventory|locations)\//.test(r.path) && r.path.includes(":warehouseId"),
+      (r) => /^\/(inventory|locations|inbound)\//.test(r.path) && r.path.includes(":warehouseId"),
     );
     expect(named.length).toBeGreaterThanOrEqual(10);
     for (const r of named) {
@@ -118,6 +118,8 @@ describe("the rule table", () => {
     expect(need("GET", "/inventory/warehouses/w/skus/s/locations/l/balance")).toBe(
       "inventory.read @warehouse",
     );
+    expect(need("POST", "/inbound/warehouses/w/orders")).toBe("inbound.manage @warehouse");
+    expect(need("GET", "/inbound/warehouses/w/orders/IB-00000001")).toBe("inbound.read @warehouse");
     expect(need("POST", "/locations/warehouses")).toBe("locations.manage");
     expect(need("PATCH", "/catalog/items/SKU-1")).toBe("catalog.manage");
     expect(need("PUT", "/identity/users/u/roles/ADMIN")).toBe("identity.access.manage");
