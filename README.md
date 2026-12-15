@@ -30,7 +30,7 @@ What exists today:
 - **Inventory:** stock adjustments, transfers and balances, per warehouse, on an append-only movement ledger that only accepts known, active SKUs, locations and warehouses (see `docs/adr/0002-inventory-ledger.md` and `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Locations:** warehouses, zones and locations, with location types, capacity and storage classes. Codes are unique per warehouse and never change (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Catalog:** items with their units of measure, barcodes, categories and units of measure; suppliers (with the items they supply, one primary per item); customers with ship-to and bill-to addresses (one default per type). A SKU is unique and never changes, and an item's base unit never changes (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
-- **Inbound:** orders (purchase orders and transfers) with numbered lines, expected dates and external references; the ASN, receiving and putaway follow.
+- **Inbound:** orders (purchase orders and transfers) with numbered lines, expected dates and external references; advance ship notices announce shipments against them; receiving and putaway follow.
 - **Reliable events:** a transactional outbox delivers `inventory.StockAdjusted` and `inventory.StockTransferred` after commit, with retries and a dead-letter store.
 - **Safe retries:** mutating requests accept an `Idempotency-Key`, so a retried request never writes twice.
 - **Operations:** liveness and readiness endpoints, graceful shutdown, a nightly ledger integrity check, and a production Docker image that migrates before it serves.
@@ -337,6 +337,10 @@ curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/locations/warehous
 | `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/cancel`        | Cancel an order that is still expected or arriving                                                   |
 | `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/lines`         | Add a line (while the order is expected)                                                             |
 | `PATCH`, `DELETE` | `/inbound/warehouses/:warehouseId/orders/:number/lines/:lineNo` | Change a line's unit or quantity; remove it (`?version=`)                                            |
+| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/asns`          | Announce a shipment against an order (moves it to arriving)                                          |
+| `GET`             | `/inbound/warehouses/:warehouseId/asns`                         | List ASNs (filter by status or order)                                                                |
+| `GET`, `PATCH`    | `/inbound/warehouses/:warehouseId/asns/:asnNumber`              | Read an ASN with its lines; change its carrier, tracking number or ETA                               |
+| `POST`            | `/inbound/warehouses/:warehouseId/asns/:asnNumber/cancel`       | Cancel an ASN that has not arrived; the order returns to expected if it was the last                 |
 | `GET`, `POST`     | `/catalog/categories`                                           | List or create categories (a tree)                                                                   |
 | `PATCH`           | `/catalog/categories/:code`                                     | Rename a category                                                                                    |
 | `GET`, `POST`     | `/catalog/uoms`                                                 | List or add units of measure (EA, CS and PL are seeded)                                              |
