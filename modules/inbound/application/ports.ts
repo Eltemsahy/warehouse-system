@@ -1,4 +1,8 @@
 import type {
+  Asn,
+  AsnStatus,
+  AsnWithLines,
+  AsnLine,
   InboundOrder,
   InboundOrderLine,
   InboundOrderWithLines,
@@ -20,6 +24,22 @@ export interface OrderPage {
   /** Headers only, in order-number order. */
   items: InboundOrder[];
   /** Pass as `after` to get the next page; null on the last page. */
+  nextAfter: string | null;
+}
+
+export interface AsnFilter {
+  warehouseId: string;
+  status?: AsnStatus;
+  /** Only the ASNs of the order with this number. */
+  orderNumber?: string;
+  /** Keyset pagination: only ASNs whose number sorts after this one. */
+  after?: string;
+  limit: number;
+}
+
+export interface AsnPage {
+  /** Headers only, in ASN-number order. */
+  items: Asn[];
   nextAfter: string | null;
 }
 
@@ -74,6 +94,26 @@ export interface InboundRepository {
     expectedVersion: number,
     by: string | null,
   ): Promise<InboundOrderWithLines>;
+
+  // ---- ASNs (ADR 0010)
+
+  /** "AS-" and eight digits, from a sequence. */
+  nextAsnNumber(): Promise<string>;
+
+  /**
+   * Stores an ASN with its lines and, in the same step, moves an Expected order to Arriving.
+   * NotFoundError when the order does not exist in the warehouse; RuleViolationError when the
+   * order no longer takes ASNs or a line does not belong to it; ConflictError when the order
+   * already has a live ASN with the same carrier and tracking number.
+   */
+  insertAsn(asn: Asn, lines: AsnLine[]): Promise<AsnWithLines>;
+  getAsn(warehouseId: string, number: string): Promise<AsnWithLines | null>;
+  listAsns(filter: AsnFilter): Promise<AsnPage>;
+  /**
+   * Stores the carrier, tracking number, ETA and status. Cancelling an ASN takes an Arriving
+   * order with no other live ASN back to Expected, in the same step.
+   */
+  updateAsn(asn: Asn, expectedVersion: number): Promise<AsnWithLines>;
 }
 
 /** One unit an item can be handled in. */

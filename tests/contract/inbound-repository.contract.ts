@@ -1,8 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { InboundRepository } from "../../modules/inbound/application/ports.js";
-import { ConflictError, NotFoundError } from "../../modules/inbound/domain/errors.js";
-import type { InboundOrder, InboundOrderLine } from "../../modules/inbound/domain/model.js";
+import {
+  ConflictError,
+  NotFoundError,
+  RuleViolationError,
+} from "../../modules/inbound/domain/errors.js";
+import type {
+  Asn,
+  AsnLine,
+  InboundOrder,
+  InboundOrderLine,
+} from "../../modules/inbound/domain/model.js";
 
 type RepoFactory = () => InboundRepository | Promise<InboundRepository>;
 const uniq = () => randomUUID().slice(0, 8);
@@ -320,6 +329,303 @@ export function inboundRepositoryContract(
       const after = await repo.removeLine(saved.id, 1, 1, null);
       expect(after.lines.map((l) => l.lineNo)).toEqual([2]);
       expect(after.version).toBe(2);
+    });
+
+    describe("ASNs", () => {
+      async function asn(
+        repo: InboundRepository,
+        o: InboundOrder,
+        over: Partial<Asn> = {},
+      ): Promise<Asn> {
+        return {
+          id: randomUUID(),
+          warehouseId: o.warehouseId,
+          orderId: o.id,
+          orderNumber: o.number,
+          number: await repo.nextAsnNumber(),
+          carrier: null,
+          tracking: null,
+          eta: null,
+          status: "ANNOUNCED",
+          ...audit(),
+          ...over,
+        };
+      }
+      /** An ASN line for the order line, copying its SKU and unit as the service does. */
+      const asnLine = (
+        a: Asn,
+        lineNo: number,
+        target: InboundOrderLine,
+        over: Partial<AsnLine> = {},
+      ): AsnLine => ({
+        id: randomUUID(),
+        asnId: a.id,
+        lineNo,
+        orderLineId: target.id,
+        orderLineNo: target.lineNo,
+        sku: target.sku,
+        uom: target.uom,
+        qty: 4,
+        qtyBase: 4,
+        lotCode: null,
+        expiryDate: null,
+        createdAt: new Date(),
+        createdBy: null,
+        ...over,
+      });
+      async function announce(
+        repo: InboundRepository,
+        o: InboundOrderWithLinesLike,
+        over: Partial<Asn> = {},
+        lineOver: Partial<AsnLine> = {},
+      ) {
+        const a = await asn(repo, o, over);
+        const target = o.lines[0];
+        if (!target) throw new Error("the order needs a line");
+        return repo.insertAsn(a, [asnLine(a, 1, target, lineOver)]);
+      }
+      type InboundOrderWithLinesLike = InboundOrder & { lines: InboundOrderLine[] };
+
+      it("hands out ASN numbers that look right and only go up", async () => {
+        const repo = await factory();
+        const numbers = [await repo.nextAsnNumber(), await repo.nextAsnNumber()];
+        for (const n of numbers) expect(/^AS-\d{8,}$/.test(n), n).toBe(true);
+        expect(Number((numbers[1] ?? "").slice(3))).toBeGreaterThan(
+          Number((numbers[0] ?? "").slice(3)),
+        );
+      });
+
+      it("stores an ASN with its lines and reads it back, with the order line numbers", async () => {
+        const repo = await factory();
+        const o = await stored(repo, {}, 2);
+        const a = await asn(repo, o, {
+          carrier: "DHL",
+          tracking: "TRK-1",
+          eta: new Date("2026-03-02T09:30:00Z"),
+        });
+        const [l1, l2] = o.lines;
+        if (!l1 || !l2) throw new Error("two lines expected");
+        const saved = await repo.insertAsn(a, [
+          asnLine(a, 1, l2, { qty: 3, qtyBase: 36, lotCode: "LOT-7", expiryDate: "2027-01-31" }),
+          asnLine(a, 2, l1),
+        ]);
+        expect(saved).toMatchObject({
+          id: a.id,
+          warehouseId: o.warehouseId,
+          orderId: o.id,
+          orderNumber: o.number,
+          number: a.number,
+          carrier: "DHL",
+          tracking: "TRK-1",
+          status: "ANNOUNCED",
+          version: 1,
+        });
+        expect(saved.eta?.toISOString()).toBe("2026-03-02T09:30:00.000Z");
+        expect(
+          saved.lines.map((l) => [
+            l.lineNo,
+            l.orderLineNo,
+            l.sku,
+            l.qty,
+            l.qtyBase,
+            l.lotCode,
+            l.expiryDate,
+          ]),
+        ).toEqual([
+          [1, 2, l2.sku, 3, 36, "LOT-7", "2027-01-31"],
+          [2, 1, l1.sku, 4, 4, null, null],
+        ]);
+        expect((await repo.getAsn(o.warehouseId, a.number))?.lines).toHaveLength(2);
+        expect(await repo.getAsn(randomUUID(), a.number)).toBeNull(); // another warehouse
+        expect(await repo.getAsn(o.warehouseId, "AS-99999999")).toBeNull();
+      });
+
+      it("moves an Expected order to Arriving, once, and leaves an Arriving order alone", async () => {
+        const repo = await factory();
+        const o = await stored(repo);
+        await announce(repo, o);
+        const arriving = await repo.getOrder(o.warehouseId, o.number);
+        expect(arriving).toMatchObject({ status: "ARRIVING", version: 2 });
+        await announce(repo, o, { tracking: "TRK-2" });
+        expect((await repo.getOrder(o.warehouseId, o.number))?.version).toBe(2); // unchanged by the second ASN
+      });
+
+      it("takes an ASN while the order is receiving, and refuses once it is received, cancelled or in another warehouse", async () => {
+        const repo = await factory();
+        const receiving = await stored(repo);
+        await repo.updateOrder({ ...receiving, status: "RECEIVING" }, 1);
+        await announce(repo, receiving);
+        expect((await repo.getOrder(receiving.warehouseId, receiving.number))?.status).toBe(
+          "RECEIVING",
+        );
+
+        for (const status of ["RECEIVED", "PUTAWAY_COMPLETE", "CANCELLED"] as const) {
+          const o = await stored(repo);
+          let current = o.version;
+          if (status === "CANCELLED") await repo.updateOrder({ ...o, status }, current);
+          else {
+            await repo.updateOrder({ ...o, status: "RECEIVING" }, current++);
+            await repo.updateOrder({ ...o, status: "RECEIVED" }, current + 0);
+            if (status === "PUTAWAY_COMPLETE")
+              await repo.updateOrder({ ...o, status }, current + 1);
+          }
+          const a = await asn(repo, o);
+          const target = o.lines[0];
+          if (!target) throw new Error("line expected");
+          await expect(repo.insertAsn(a, [asnLine(a, 1, target)]), status).rejects.toBeInstanceOf(
+            RuleViolationError,
+          );
+        }
+
+        const o = await stored(repo);
+        const a = await asn(repo, o, { warehouseId: randomUUID() });
+        await expect(
+          repo.insertAsn(a, [asnLine(a, 1, o.lines[0] as InboundOrderLine)]),
+        ).rejects.toBeInstanceOf(NotFoundError);
+      });
+
+      it("refuses a line that is not on the order, or does not match its order line, and stores nothing", async () => {
+        const repo = await factory();
+        const [o, other] = [await stored(repo), await stored(repo)];
+        const [mine, theirs] = [o.lines[0], other.lines[0]];
+        if (!mine || !theirs) throw new Error("lines expected");
+
+        const a = await asn(repo, o);
+        await expect(repo.insertAsn(a, [asnLine(a, 1, theirs)])).rejects.toBeInstanceOf(
+          RuleViolationError,
+        ); // another order's line
+        const b = await asn(repo, o);
+        await expect(
+          repo.insertAsn(b, [asnLine(b, 1, mine, { sku: "OTHER-SKU" })]),
+        ).rejects.toBeInstanceOf(RuleViolationError);
+        const c = await asn(repo, o);
+        await expect(
+          repo.insertAsn(c, [asnLine(c, 1, mine, { uom: "CS" })]),
+        ).rejects.toBeInstanceOf(RuleViolationError);
+
+        for (const x of [a, b, c]) expect(await repo.getAsn(o.warehouseId, x.number)).toBeNull();
+        expect((await repo.getOrder(o.warehouseId, o.number))?.status).toBe("EXPECTED"); // the order did not move
+      });
+
+      it("allows one live ASN per order, carrier and tracking number, and frees it when cancelled", async () => {
+        const repo = await factory();
+        const o = await stored(repo);
+        const first = await announce(repo, o, { carrier: "DHL", tracking: "TRK-1" });
+        await expect(
+          announce(repo, o, { carrier: "dhl", tracking: "TRK-1" }),
+        ).rejects.toBeInstanceOf(ConflictError); // carrier ignores case
+        await announce(repo, o, { carrier: "UPS", tracking: "TRK-1" }); // another carrier
+        await announce(repo, o, { carrier: "DHL", tracking: "TRK-2" }); // another number
+        await announce(repo, o, { tracking: null });
+        await announce(repo, o, { tracking: null }); // any number without one
+        const elsewhere = await stored(repo);
+        await announce(repo, elsewhere, { carrier: "DHL", tracking: "TRK-1" }); // one shipment, another order
+
+        await repo.updateAsn({ ...first, status: "CANCELLED" }, 1);
+        await announce(repo, o, { carrier: "DHL", tracking: "TRK-1" });
+      });
+
+      it("lists a warehouse's ASNs in number order, filtered by status and order, and paged", async () => {
+        const repo = await factory();
+        const w = randomUUID();
+        const [o1, o2] = [
+          await stored(repo, { warehouseId: w }),
+          await stored(repo, { warehouseId: w }),
+        ];
+        const a = await announce(repo, o1);
+        const b = await announce(repo, o2);
+        const c = await announce(repo, o1);
+        await repo.updateAsn({ ...c, status: "CANCELLED" }, 1);
+        await announce(repo, await stored(repo)); // another warehouse
+
+        const numbers = async (f: Partial<Parameters<InboundRepository["listAsns"]>[0]> = {}) =>
+          (await repo.listAsns({ warehouseId: w, limit: 50, ...f })).items.map((x) => x.number);
+        expect(await numbers()).toEqual([a.number, b.number, c.number]);
+        expect(await numbers({ status: "CANCELLED" })).toEqual([c.number]);
+        expect(await numbers({ orderNumber: o1.number })).toEqual([a.number, c.number]);
+        const page = await repo.listAsns({ warehouseId: w, limit: 2 });
+        expect(page.items.map((x) => x.number)).toEqual([a.number, b.number]);
+        expect(page.nextAfter).toBe(b.number);
+        expect(await numbers({ limit: 2, after: b.number })).toEqual([c.number]);
+      });
+
+      it("updates the carrier, tracking and ETA, bumps the version, and never touches what identifies the ASN", async () => {
+        const repo = await factory();
+        const o = await stored(repo);
+        const saved = await announce(repo, o);
+        const updated = await repo.updateAsn(
+          {
+            ...saved,
+            carrier: "UPS",
+            tracking: "TRK-9",
+            eta: new Date("2026-04-01T08:00:00Z"),
+            number: "AS-00000000",
+            orderNumber: "IB-00000000",
+            warehouseId: randomUUID(),
+            orderId: randomUUID(),
+          },
+          1,
+        );
+        expect(updated).toMatchObject({
+          carrier: "UPS",
+          tracking: "TRK-9",
+          version: 2,
+          number: saved.number,
+          orderNumber: o.number,
+          warehouseId: o.warehouseId,
+          orderId: o.id,
+        });
+        expect(updated.lines).toHaveLength(1);
+        const cleared = await repo.updateAsn(
+          { ...updated, carrier: null, tracking: null, eta: null },
+          2,
+        );
+        expect(cleared).toMatchObject({ carrier: null, tracking: null, eta: null, version: 3 });
+      });
+
+      it("rejects a stale version and an unknown ASN on update, and a clashing tracking number changes nothing", async () => {
+        const repo = await factory();
+        const o = await stored(repo);
+        const a = await announce(repo, o, { carrier: "DHL", tracking: "TRK-1" });
+        const b = await announce(repo, o, { carrier: "DHL", tracking: "TRK-2" });
+        await repo.updateAsn({ ...a, eta: new Date("2026-04-01T08:00:00Z") }, 1);
+        await expect(repo.updateAsn({ ...a, carrier: "UPS" }, 1)).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        await expect(repo.updateAsn({ ...a, id: randomUUID() }, 1)).rejects.toBeInstanceOf(
+          NotFoundError,
+        );
+        await expect(repo.updateAsn({ ...b, tracking: "TRK-1" }, 1)).rejects.toBeInstanceOf(
+          ConflictError,
+        );
+        expect((await repo.getAsn(o.warehouseId, b.number))?.version).toBe(1);
+      });
+
+      it("takes an Arriving order back to Expected when its last live ASN is cancelled, and not before", async () => {
+        const repo = await factory();
+        const o = await stored(repo);
+        const first = await announce(repo, o, { tracking: "A" });
+        const second = await announce(repo, o, { tracking: "B" });
+        expect((await repo.getOrder(o.warehouseId, o.number))?.status).toBe("ARRIVING");
+
+        await repo.updateAsn({ ...first, status: "CANCELLED" }, 1);
+        expect((await repo.getOrder(o.warehouseId, o.number))?.status).toBe("ARRIVING"); // another is still live
+        const back = await repo.updateAsn({ ...second, status: "CANCELLED" }, 1);
+        expect(back.status).toBe("CANCELLED");
+        const order = await repo.getOrder(o.warehouseId, o.number);
+        expect(order?.status).toBe("EXPECTED");
+        expect(order?.version).toBe(3); // 1 when created, 2 on moving to Arriving, 3 on moving back
+      });
+
+      it("leaves an order that is already receiving as it is when an ASN is cancelled", async () => {
+        const repo = await factory();
+        const o = await stored(repo);
+        const a = await announce(repo, o);
+        const arriving = (await repo.getOrder(o.warehouseId, o.number)) as InboundOrder;
+        await repo.updateOrder({ ...arriving, status: "RECEIVING" }, arriving.version);
+        await repo.updateAsn({ ...a, status: "CANCELLED" }, 1);
+        expect((await repo.getOrder(o.warehouseId, o.number))?.status).toBe("RECEIVING");
+      });
     });
   });
 }

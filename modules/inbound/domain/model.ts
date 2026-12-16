@@ -30,7 +30,8 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 /** The only moves between statuses. Arriving can be skipped when no ASN announces the goods. */
 const NEXT: Record<OrderStatus, readonly OrderStatus[]> = {
   EXPECTED: ["ARRIVING", "RECEIVING", "CANCELLED"],
-  ARRIVING: ["RECEIVING", "CANCELLED"],
+  // Back to Expected only when the last live ASN is cancelled (ADR 0010).
+  ARRIVING: ["EXPECTED", "RECEIVING", "CANCELLED"],
   RECEIVING: ["RECEIVED"],
   RECEIVED: ["PUTAWAY_COMPLETE"],
   PUTAWAY_COMPLETE: [],
@@ -104,3 +105,79 @@ export function isIsoDate(value: string): boolean {
   const d = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(value);
 }
+
+// ---- ASN (ADR 0010)
+
+export const ASN_STATUSES = ["ANNOUNCED", "ARRIVED", "RECEIVED", "CANCELLED"] as const;
+export type AsnStatus = (typeof ASN_STATUSES)[number];
+
+const ASN_NEXT: Record<AsnStatus, readonly AsnStatus[]> = {
+  ANNOUNCED: ["ARRIVED", "CANCELLED"],
+  ARRIVED: ["RECEIVED"],
+  RECEIVED: [],
+  CANCELLED: [],
+};
+
+export const canAsnTransition = (from: AsnStatus, to: AsnStatus): boolean =>
+  ASN_NEXT[from].includes(to);
+
+/** An ASN that is Announced or Arrived still stands for goods that are expected. */
+export const asnIsLive = (status: AsnStatus): boolean =>
+  status === "ANNOUNCED" || status === "ARRIVED";
+
+/** Only an ASN that is still only announced can be edited. */
+export const asnEditable = (status: AsnStatus): boolean => status === "ANNOUNCED";
+
+/** An order takes new ASNs until its goods are all in. */
+export const canAnnounceAgainst = (status: OrderStatus): boolean =>
+  status === "EXPECTED" || status === "ARRIVING" || status === "RECEIVING";
+
+/** Announcing moves an Expected order to Arriving. */
+export const orderStatusAfterAnnounce = (status: OrderStatus): OrderStatus =>
+  status === "EXPECTED" ? "ARRIVING" : status;
+
+/** Cancelling the last live ASN of an Arriving order takes it back to Expected. */
+export const orderStatusAfterAsnCancelled = (
+  status: OrderStatus,
+  otherLiveAsns: number,
+): OrderStatus => (status === "ARRIVING" && otherLiveAsns === 0 ? "EXPECTED" : status);
+
+export interface Asn extends Audited {
+  id: string;
+  warehouseId: string;
+  orderId: string;
+  /** The order's number, for display. */
+  orderNumber: string;
+  /** Assigned by the system, "AS-" and at least eight digits. Never changes. */
+  number: string;
+  carrier: string | null;
+  tracking: string | null;
+  /** Expected arrival, or null when not known. */
+  eta: Date | null;
+  status: AsnStatus;
+}
+
+export interface AsnLine {
+  id: string;
+  asnId: string;
+  /** 1, 2, 3... within the ASN. */
+  lineNo: number;
+  orderLineId: string;
+  /** The line number on the order, for display. */
+  orderLineNo: number;
+  /** The order line's SKU and unit: never chosen by the caller. */
+  sku: string;
+  uom: string;
+  qty: number;
+  qtyBase: number;
+  lotCode: string | null;
+  /** "YYYY-MM-DD", or null. */
+  expiryDate: string | null;
+  createdAt: Date;
+  createdBy: string | null;
+}
+
+export type AsnWithLines = Asn & { lines: AsnLine[] };
+
+export const ASN_NUMBER_PATTERN = /^AS-[0-9]{8,}$/;
+export const LOT_CODE_PATTERN = /^[A-Za-z0-9._/-]{1,64}$/;

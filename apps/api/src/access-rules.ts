@@ -107,6 +107,11 @@ export const inboundRules: Rule[] = [
     "inbound.manage",
     I,
   ),
+  write("POST", "/inbound/warehouses/:warehouseId/orders/:number/asns", "inbound.manage", I),
+  get("/inbound/warehouses/:warehouseId/asns", "inbound.read", I),
+  get("/inbound/warehouses/:warehouseId/asns/:asnNumber", "inbound.read", I),
+  write("PATCH", "/inbound/warehouses/:warehouseId/asns/:asnNumber", "inbound.manage", I),
+  write("POST", "/inbound/warehouses/:warehouseId/asns/:asnNumber/cancel", "inbound.manage", I),
 ];
 
 export const identityRules: Rule[] = [

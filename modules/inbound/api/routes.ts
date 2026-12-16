@@ -1,13 +1,19 @@
 import { Router, type Response } from "express";
 import { z } from "zod";
 import type { Result } from "../../../shared/kernel/index.js";
+import type { AsnService } from "../application/asn-service.js";
 import type { OrderService } from "../application/order-service.js";
 import { ConflictError, NotFoundError, type InboundError } from "../domain/errors.js";
 import {
+  ASN_NUMBER_PATTERN,
+  ASN_STATUSES,
   CREATABLE_TYPES,
   ORDER_NUMBER_PATTERN,
   ORDER_STATUSES,
   ORDER_TYPES,
+  type AsnWithLines,
+  type Asn,
+  type AsnLine,
   type InboundOrder,
   type InboundOrderLine,
   type InboundOrderWithLines,
@@ -57,6 +63,44 @@ const updateLine = z
   .object({ version, uom: code.optional(), expectedQty: quantity.optional() })
   .strict()
   .refine(hasChanges, "nothing to update");
+const asnNumber = z.string().regex(ASN_NUMBER_PATTERN, "must be an ASN number such as AS-00000001");
+const asnParams = z.object({ warehouseId, asnNumber });
+const text100 = z.string().min(1).max(100);
+const dateTime = z.string().datetime({ offset: true });
+const asnLineInput = z
+  .object({
+    orderLineNo: z.number().int().min(1),
+    qty: quantity,
+    lotCode: code.nullable().optional(),
+    expiryDate: date.nullable().optional(),
+  })
+  .strict();
+const createAsn = z
+  .object({
+    carrier: text100.nullable().optional(),
+    tracking: text100.nullable().optional(),
+    eta: dateTime.nullable().optional(),
+    lines: z.array(asnLineInput).min(1).max(1000),
+  })
+  .strict();
+const updateAsn = z
+  .object({
+    version,
+    carrier: text100.nullable().optional(),
+    tracking: text100.nullable().optional(),
+    eta: dateTime.nullable().optional(),
+  })
+  .strict()
+  .refine(hasChanges, "nothing to update");
+const listAsnsQuery = z
+  .object({
+    status: z.enum(ASN_STATUSES).optional(),
+    orderNumber: number.optional(),
+    after: asnNumber.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
+
 const removeLineQuery = z.object({ version: z.coerce.number().int().min(1) }).strict();
 const listQuery = z
   .object({
@@ -94,6 +138,34 @@ const presentOrder = (o: InboundOrderWithLines) => ({
   lines: o.lines.map(presentLine),
 });
 
+const presentAsnLine = (l: AsnLine) => ({
+  lineNo: l.lineNo,
+  orderLineNo: l.orderLineNo,
+  sku: l.sku,
+  uom: l.uom,
+  qty: l.qty,
+  qtyBase: l.qtyBase,
+  lotCode: l.lotCode,
+  expiryDate: l.expiryDate,
+});
+
+const presentAsnHeader = (a: Asn) => ({
+  number: a.number,
+  orderNumber: a.orderNumber,
+  carrier: a.carrier,
+  tracking: a.tracking,
+  eta: a.eta,
+  status: a.status,
+  createdAt: a.createdAt,
+  updatedAt: a.updatedAt,
+  version: a.version,
+});
+
+const presentAsn = (a: AsnWithLines) => ({
+  ...presentAsnHeader(a),
+  lines: a.lines.map(presentAsnLine),
+});
+
 function statusOf(error: InboundError): number {
   if (error instanceof NotFoundError) return 404;
   if (error instanceof ConflictError) return 409;
@@ -112,6 +184,7 @@ function send<T>(
 
 export interface InboundRouteDeps {
   orders: OrderService;
+  asns: AsnService;
 }
 
 /**
@@ -235,6 +308,81 @@ export function inboundRoutes(deps: InboundRouteDeps) {
       query.data.version,
     );
     return send(res, result, 200, presentOrder);
+  });
+
+  // ---- advance ship notices (ADR 0010)
+
+  /** Announces a shipment against the order. An Expected order moves to Arriving. */
+  r.post("/warehouses/:warehouseId/orders/:number/asns", async (req, res) => {
+    const params = orderParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = createAsn.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await deps.asns.create(params.data.warehouseId.toLowerCase(), params.data.number, body.data),
+      201,
+      presentAsn,
+    );
+  });
+
+  r.get("/warehouses/:warehouseId/asns", async (req, res) => {
+    const params = warehouseParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const query = listAsnsQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json(query.error.flatten());
+    const page = await deps.asns.list({
+      warehouseId: params.data.warehouseId.toLowerCase(),
+      ...query.data,
+    });
+    return res.json({ items: page.items.map(presentAsnHeader), nextAfter: page.nextAfter });
+  });
+
+  r.get("/warehouses/:warehouseId/asns/:asnNumber", async (req, res) => {
+    const params = asnParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    return send(
+      res,
+      await deps.asns.get(params.data.warehouseId.toLowerCase(), params.data.asnNumber),
+      200,
+      presentAsn,
+    );
+  });
+
+  /** Only the carrier, tracking number and expected arrival, and only while the ASN is Announced. */
+  r.patch("/warehouses/:warehouseId/asns/:asnNumber", async (req, res) => {
+    const params = asnParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = updateAsn.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await deps.asns.update(
+        params.data.warehouseId.toLowerCase(),
+        params.data.asnNumber,
+        body.data,
+      ),
+      200,
+      presentAsn,
+    );
+  });
+
+  /** To correct an ASN's lines, cancel it and announce a new one. */
+  r.post("/warehouses/:warehouseId/asns/:asnNumber/cancel", async (req, res) => {
+    const params = asnParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = cancelOrder.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await deps.asns.cancel(
+        params.data.warehouseId.toLowerCase(),
+        params.data.asnNumber,
+        body.data.version,
+      ),
+      200,
+      presentAsn,
+    );
   });
 
   return r;
