@@ -367,10 +367,13 @@ export function catalogRepositoryContract(
       it("adds barcodes to an item unit and lists them in order", async () => {
         const repo = await factory();
         const { stored, cs, ea } = await itemWithCase(repo);
-        await repo.addBarcode(barcode(stored.id, cs.id, "9999"));
-        await repo.addBarcode(barcode(stored.id, ea.id, "1111"));
+        const suffix = uniq();
+        const low = `1111${suffix}`;
+        const high = `9999${suffix}`;
+        await repo.addBarcode(barcode(stored.id, cs.id, high));
+        await repo.addBarcode(barcode(stored.id, ea.id, low));
         const listed = await repo.listBarcodes(stored.id);
-        expect(listed.map((b) => b.barcode)).toEqual(["1111", "9999"]);
+        expect(listed.map((b) => b.barcode)).toEqual([low, high]);
         expect(listed[1]).toMatchObject({ itemId: stored.id, itemUomId: cs.id, type: "EAN13" });
       });
 
