@@ -755,23 +755,21 @@ export class PgOutboundRepository implements OutboundRepository {
     );
     const orderRow = orderRows[0];
     if (!orderRow) throw new NotFoundError("order");
-    const [lineRows, statusRows, holdRows] = await Promise.all([
-      db.query<LineRow>(
-        `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by
-         FROM outbound.sales_order_line WHERE order_id = $1 ORDER BY line_no`,
-        [orderId],
-      ),
-      db.query<StatusRow>(
-        `SELECT id, order_id, from_status, to_status, reason, changed_at, changed_by
-         FROM outbound.order_status_history WHERE order_id = $1 ORDER BY sequence_no`,
-        [orderId],
-      ),
-      db.query<HoldRow>(
-        `SELECT id, order_id, reason, created_at, created_by, released_at, released_by
-         FROM outbound.order_hold WHERE order_id = $1 ORDER BY created_at, id`,
-        [orderId],
-      ),
-    ]);
+    const lineRows = await db.query<LineRow>(
+      `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by
+       FROM outbound.sales_order_line WHERE order_id = $1 ORDER BY line_no`,
+      [orderId],
+    );
+    const statusRows = await db.query<StatusRow>(
+      `SELECT id, order_id, from_status, to_status, reason, changed_at, changed_by
+       FROM outbound.order_status_history WHERE order_id = $1 ORDER BY sequence_no`,
+      [orderId],
+    );
+    const holdRows = await db.query<HoldRow>(
+      `SELECT id, order_id, reason, created_at, created_by, released_at, released_by
+       FROM outbound.order_hold WHERE order_id = $1 ORDER BY created_at, id`,
+      [orderId],
+    );
     return {
       ...toOrder(orderRow),
       lines: lineRows.rows.map(toLine),
@@ -792,23 +790,21 @@ export class PgOutboundRepository implements OutboundRepository {
     );
     const waveRow = waveRows[0];
     if (!waveRow) throw new NotFoundError("pick wave");
-    const [orderRows, taskRows] = await Promise.all([
-      db.query<PickWaveOrderRow>(
-        `SELECT o.id, p.order_number AS number, o.customer_code,
-                o.required_ship_date::text AS required_ship_date
-         FROM outbound.pick_wave_order p
-         JOIN outbound.sales_order o ON o.id = p.order_id
-         WHERE p.wave_id = $1 ORDER BY p.order_number`,
-        [waveId],
-      ),
-      db.query<PickTaskRow>(
-        `SELECT id, wave_id, order_id, order_number, order_line_id, line_no, reservation_id,
-                sku, location_id, quantity, picked_quantity, status
-         FROM outbound.pick_task WHERE wave_id = $1
-         ORDER BY location_id, sku, order_number, line_no`,
-        [waveId],
-      ),
-    ]);
+    const orderRows = await db.query<PickWaveOrderRow>(
+      `SELECT o.id, p.order_number AS number, o.customer_code,
+              o.required_ship_date::text AS required_ship_date
+       FROM outbound.pick_wave_order p
+       JOIN outbound.sales_order o ON o.id = p.order_id
+       WHERE p.wave_id = $1 ORDER BY p.order_number`,
+      [waveId],
+    );
+    const taskRows = await db.query<PickTaskRow>(
+      `SELECT id, wave_id, order_id, order_number, order_line_id, line_no, reservation_id,
+              sku, location_id, quantity, picked_quantity, status
+       FROM outbound.pick_task WHERE wave_id = $1
+       ORDER BY location_id, sku, order_number, line_no`,
+      [waveId],
+    );
     return {
       ...toPickWave(waveRow),
       orders: orderRows.rows.map(toPickWaveOrder),

@@ -30,18 +30,17 @@ export function outboundRepositoryContract(
       const repository = await factory();
       const orderId = randomUUID();
       const steps: string[] = [];
-      await Promise.all([
+      const run = (label: string) =>
         repository.withAllocationLock(orderId, async () => {
-          steps.push("first-start");
+          steps.push(`${label}-start`);
           await new Promise((resolve) => setTimeout(resolve, 10));
-          steps.push("first-end");
-        }),
-        repository.withAllocationLock(orderId, async () => {
-          steps.push("second-start");
-          steps.push("second-end");
-        }),
-      ]);
-      expect(steps).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+          steps.push(`${label}-end`);
+        });
+      await Promise.all([run("first"), run("second")]);
+      expect([
+        ["first-start", "first-end", "second-start", "second-end"],
+        ["second-start", "second-end", "first-start", "first-end"],
+      ]).toContainEqual(steps);
     });
 
     const audit = () => {
