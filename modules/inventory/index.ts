@@ -21,6 +21,17 @@ export function createInventoryModule(
     // Public query used by other modules (e.g. outbound allocation)
     getBalance: (warehouseId: string, sku: string, locationId: string) =>
       ledger.balance(warehouseId, sku, locationId),
+    getAvailable: (warehouseId: string, sku: string, locationId: string) =>
+      ledger.available(warehouseId, sku, locationId),
+    getAvailabilityForSku: (warehouseId: string, sku: string) =>
+      ledger.availabilityForSku(warehouseId, sku),
+    reserve: (input: Parameters<StockLedger["reserve"]>[0]) => ledger.reserve(input),
+    releaseReservation: (id: string, by?: string | null) => ledger.releaseReservation(id, by),
+    activeReservationsForReference: (
+      warehouseId: string,
+      referenceType: string,
+      referenceId: string,
+    ) => ledger.activeReservationsForReference(warehouseId, referenceType, referenceId),
     adjust,
     transfer,
     // Only when an auditor is supplied: the in-memory ledger has nothing to compare against.
@@ -33,6 +44,11 @@ export type {
   StockLedger,
   StockReferences,
 } from "./application/ports.js";
+export type {
+  ReserveStockInput,
+  StockAvailability,
+  StockReservation,
+} from "./domain/stock-reservation.js";
 export {
   CheckLedgerIntegrity,
   type LedgerIntegrityReport,

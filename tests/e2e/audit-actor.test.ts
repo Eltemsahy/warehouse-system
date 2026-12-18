@@ -8,6 +8,11 @@ import { AdjustStock } from "../../modules/inventory/application/adjust-stock.js
 import { TransferStock } from "../../modules/inventory/application/transfer-stock.js";
 import type { StockLedger } from "../../modules/inventory/application/ports.js";
 import type { StockMovement } from "../../modules/inventory/domain/stock-movement.js";
+import type {
+  ReserveStockInput,
+  StockAvailability,
+  StockReservation,
+} from "../../modules/inventory/domain/stock-reservation.js";
 import {
   createLocationsModule,
   InMemoryLocationsRepository,
@@ -33,6 +38,25 @@ class CaptureLedger implements StockLedger {
     return this.movements
       .filter((m) => m.warehouseId === warehouseId && m.sku === sku && m.locationId === locationId)
       .reduce((sum, m) => sum + m.quantityDelta, 0);
+  }
+  async available(warehouseId: string, sku: string, locationId: string) {
+    return this.balance(warehouseId, sku, locationId);
+  }
+  async availabilityForSku(_warehouseId: string, _sku: string): Promise<StockAvailability[]> {
+    return [];
+  }
+  async reserve(_input: ReserveStockInput): Promise<StockReservation> {
+    throw new Error("CaptureLedger does not support reservations");
+  }
+  async releaseReservation(_id: string): Promise<StockReservation> {
+    throw new Error("CaptureLedger does not support reservations");
+  }
+  async activeReservationsForReference(
+    _warehouseId: string,
+    _referenceType: string,
+    _referenceId: string,
+  ): Promise<StockReservation[]> {
+    return [];
   }
 }
 

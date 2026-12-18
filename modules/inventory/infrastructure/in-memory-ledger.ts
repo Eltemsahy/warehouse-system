@@ -1,8 +1,20 @@
 import { InMemoryOutbox } from "../../../shared/events/index.js";
 import type { DomainEvent } from "../../../shared/kernel/index.js";
 import type { StockLedger } from "../application/ports.js";
-import { InsufficientStockError } from "../domain/errors.js";
+import {
+  InsufficientAvailableStockError,
+  InsufficientStockError,
+  ReservationConflictError,
+  ReservationNotFoundError,
+} from "../domain/errors.js";
+import {
+  reservationIsActive,
+  validateReserveStockInput,
+  type ReserveStockInput,
+  type StockReservation,
+} from "../domain/stock-reservation.js";
 import type { StockMovement } from "../domain/stock-movement.js";
+import { newId } from "../../../shared/kernel/index.js";
 
 const key = (warehouseId: string, sku: string, locationId: string) =>
   `${warehouseId}\u0000${sku}\u0000${locationId}`;
@@ -10,6 +22,7 @@ const key = (warehouseId: string, sku: string, locationId: string) =>
 /** For tests and local dev. Honours the same contract as PgStockLedger. */
 export class InMemoryLedger implements StockLedger {
   private levels = new Map<string, number>();
+  private reservations = new Map<string, StockReservation>();
 
   /** Pass the outbox you will dispatch from; a private one is created if you don't. */
   constructor(private outbox: InMemoryOutbox = new InMemoryOutbox()) {}
@@ -23,6 +36,8 @@ export class InMemoryLedger implements StockLedger {
       const k = key(m.warehouseId, m.sku, m.locationId);
       const updated = (next.get(k) ?? this.levels.get(k) ?? 0) + m.quantityDelta;
       if (updated < 0) throw new InsufficientStockError();
+      if (updated < this.reservedQuantity(m.warehouseId, m.sku, m.locationId))
+        throw new InsufficientAvailableStockError();
       next.set(k, updated);
     }
     for (const [k, quantity] of next) this.levels.set(k, quantity);
@@ -31,5 +46,121 @@ export class InMemoryLedger implements StockLedger {
 
   async balance(warehouseId: string, sku: string, locationId: string) {
     return this.levels.get(key(warehouseId, sku, locationId)) ?? 0;
+  }
+
+  async available(warehouseId: string, sku: string, locationId: string) {
+    return Math.max(
+      0,
+      (this.levels.get(key(warehouseId, sku, locationId)) ?? 0) -
+        this.reservedQuantity(warehouseId, sku, locationId),
+    );
+  }
+
+  async availabilityForSku(warehouseId: string, sku: string) {
+    const prefix = `${warehouseId}\u0000${sku}\u0000`;
+    return [...this.levels.entries()]
+      .filter(([levelKey]) => levelKey.startsWith(prefix))
+      .map(([levelKey, onHand]) => {
+        const locationId = levelKey.slice(prefix.length);
+        return {
+          locationId,
+          onHand,
+          available: Math.max(0, onHand - this.reservedQuantity(warehouseId, sku, locationId)),
+        };
+      })
+      .sort((a, b) => a.locationId.localeCompare(b.locationId));
+  }
+
+  async reserve(input: ReserveStockInput): Promise<StockReservation> {
+    validateReserveStockInput(input);
+    const existing = [...this.reservations.values()].find(
+      (reservation) => reservation.reservationKey === input.reservationKey,
+    );
+    if (existing) {
+      if (!this.matches(existing, input)) throw new ReservationConflictError();
+      if (!reservationIsActive(existing))
+        throw new ReservationConflictError("reservation is no longer active");
+      return structuredClone(existing);
+    }
+
+    if (
+      (this.levels.get(key(input.warehouseId, input.sku, input.locationId)) ?? 0) -
+        this.reservedQuantity(input.warehouseId, input.sku, input.locationId) <
+      input.quantity
+    )
+      throw new InsufficientAvailableStockError();
+
+    const reservation: StockReservation = {
+      id: newId(),
+      status: "ACTIVE",
+      reservationKey: input.reservationKey,
+      warehouseId: input.warehouseId,
+      sku: input.sku,
+      locationId: input.locationId,
+      quantity: input.quantity,
+      referenceType: input.referenceType,
+      referenceId: input.referenceId,
+      createdAt: new Date(),
+      createdBy: input.createdBy ?? null,
+      expiresAt: input.expiresAt ?? null,
+      releasedAt: null,
+      releasedBy: null,
+      consumedAt: null,
+    };
+    this.reservations.set(reservation.id, reservation);
+    return structuredClone(reservation);
+  }
+
+  async releaseReservation(id: string, by: string | null = null): Promise<StockReservation> {
+    const reservation = this.reservations.get(id);
+    if (!reservation) throw new ReservationNotFoundError();
+    if (reservation.releasedAt === null && reservation.consumedAt === null) {
+      reservation.status = "RELEASED";
+      reservation.releasedAt = new Date();
+      reservation.releasedBy = by;
+    }
+    return structuredClone(reservation);
+  }
+
+  async activeReservationsForReference(
+    warehouseId: string,
+    referenceType: string,
+    referenceId: string,
+  ): Promise<StockReservation[]> {
+    const now = new Date();
+    return [...this.reservations.values()]
+      .filter(
+        (reservation) =>
+          reservation.warehouseId === warehouseId &&
+          reservation.referenceType === referenceType &&
+          reservation.referenceId === referenceId &&
+          reservationIsActive(reservation, now),
+      )
+      .map((reservation) => structuredClone(reservation));
+  }
+
+  private reservedQuantity(warehouseId: string, sku: string, locationId: string): number {
+    const now = new Date();
+    return [...this.reservations.values()]
+      .filter(
+        (reservation) =>
+          reservation.warehouseId === warehouseId &&
+          reservation.sku === sku &&
+          reservation.locationId === locationId &&
+          reservationIsActive(reservation, now),
+      )
+      .reduce((total, reservation) => total + reservation.quantity, 0);
+  }
+
+  private matches(existing: StockReservation, input: ReserveStockInput): boolean {
+    return (
+      existing.warehouseId === input.warehouseId &&
+      existing.sku === input.sku &&
+      existing.locationId === input.locationId &&
+      existing.quantity === input.quantity &&
+      existing.referenceType === input.referenceType &&
+      existing.referenceId === input.referenceId &&
+      existing.expiresAt?.getTime() === (input.expiresAt ?? null)?.getTime()
+    );
   }
 }

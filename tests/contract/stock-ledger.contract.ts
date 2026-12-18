@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { StockLedger } from "../../modules/inventory/application/ports.js";
-import { InsufficientStockError } from "../../modules/inventory/domain/errors.js";
+import {
+  InsufficientAvailableStockError,
+  InsufficientStockError,
+  ReservationConflictError,
+} from "../../modules/inventory/domain/errors.js";
 import {
   createMovement,
   type MovementType,
@@ -150,6 +154,112 @@ export function stockLedgerContract(
         if (r.status === "rejected") expect(r.reason).toBeInstanceOf(InsufficientStockError);
       }
       expect(await ledger.balance(w, sku, "A-01")).toBe(0);
+    });
+
+    it("reserves only available stock and makes a repeated reservation request idempotent", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku] = [newWarehouse(), uniqueSku()];
+      await ledger.append([move(warehouseId, sku, "A-01", 10), move(warehouseId, sku, "B-02", 8)]);
+      const referenceId = randomUUID();
+      const request = {
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 7,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId,
+      };
+
+      const first = await ledger.reserve(request);
+      const retry = await ledger.reserve(request);
+      expect(retry.id).toBe(first.id);
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(3);
+      expect(await ledger.availabilityForSku(warehouseId, sku)).toEqual([
+        { locationId: "A-01", onHand: 10, available: 3 },
+        { locationId: "B-02", onHand: 8, available: 8 },
+      ]);
+      expect(
+        await ledger.activeReservationsForReference(
+          warehouseId,
+          "OUTBOUND_ORDER_LINE",
+          referenceId,
+        ),
+      ).toEqual([first]);
+      await expect(
+        ledger.reserve({ ...request, reservationKey: randomUUID(), quantity: 4 }),
+      ).rejects.toBeInstanceOf(InsufficientAvailableStockError);
+      await expect(ledger.reserve({ ...request, quantity: 6 })).rejects.toBeInstanceOf(
+        ReservationConflictError,
+      );
+    });
+
+    it("does not allow movements to consume reserved stock and restores availability on release", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku] = [newWarehouse(), uniqueSku()];
+      await ledger.append([move(warehouseId, sku, "A-01", 10)]);
+      const reservation = await ledger.reserve({
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 7,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: randomUUID(),
+      });
+
+      await expect(
+        ledger.append([move(warehouseId, sku, "A-01", -4, "TRANSFER_OUT")]),
+      ).rejects.toBeInstanceOf(InsufficientAvailableStockError);
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(10);
+      await ledger.releaseReservation(reservation.id);
+      await ledger.releaseReservation(reservation.id);
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(10);
+      expect(
+        await ledger.activeReservationsForReference(
+          warehouseId,
+          "OUTBOUND_ORDER_LINE",
+          reservation.referenceId,
+        ),
+      ).toEqual([]);
+      await ledger.append([move(warehouseId, sku, "A-01", -10, "ISSUE")]);
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(0);
+    });
+
+    it("expires reservations and serializes concurrent reservations", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku] = [newWarehouse(), uniqueSku()];
+      await ledger.append([move(warehouseId, sku, "A-01", 10)]);
+      const expiring = await ledger.reserve({
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 2,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: randomUUID(),
+        expiresAt: new Date(Date.now() + 500),
+      });
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(8);
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(10);
+
+      const results = await Promise.allSettled(
+        Array.from({ length: 10 }, (_, index) =>
+          ledger.reserve({
+            reservationKey: randomUUID(),
+            warehouseId,
+            sku,
+            locationId: "A-01",
+            quantity: 2,
+            referenceType: "OUTBOUND_ORDER_LINE",
+            referenceId: `line-${index}`,
+          }),
+        ),
+      );
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(5);
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(0);
+      expect(expiring.status).toBe("ACTIVE");
     });
   });
 }

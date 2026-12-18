@@ -1,5 +1,10 @@
 import type { DomainEvent } from "../../../shared/kernel/index.js";
 import type { StockMovement } from "../domain/stock-movement.js";
+import type {
+  ReserveStockInput,
+  StockAvailability,
+  StockReservation,
+} from "../domain/stock-reservation.js";
 
 export interface StockLedger {
   /**
@@ -10,6 +15,20 @@ export interface StockLedger {
   append(movements: StockMovement[], events?: readonly DomainEvent[]): Promise<void>;
   /** Balance of one SKU at one location of one warehouse (ADR 0004). */
   balance(warehouseId: string, sku: string, locationId: string): Promise<number>;
+  /** On-hand quantity less active, unexpired reservations. */
+  available(warehouseId: string, sku: string, locationId: string): Promise<number>;
+  /** All stock locations for a SKU in a warehouse, including zero-available locations. */
+  availabilityForSku(warehouseId: string, sku: string): Promise<StockAvailability[]>;
+  /** Atomically reserve only stock that is not already reserved. `reservationKey` is idempotent. */
+  reserve(input: ReserveStockInput): Promise<StockReservation>;
+  /** Release an active reservation. Releasing it more than once is safe. */
+  releaseReservation(id: string, by?: string | null): Promise<StockReservation>;
+  /** Active, unexpired reservations for one business reference. */
+  activeReservationsForReference(
+    warehouseId: string,
+    referenceType: string,
+    referenceId: string,
+  ): Promise<StockReservation[]>;
 }
 
 /**

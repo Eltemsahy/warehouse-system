@@ -27,7 +27,7 @@ A modular monolith for warehouse and logistics operations, built with TypeScript
 
 What exists today:
 
-- **Inventory:** stock adjustments, transfers and balances, per warehouse, on an append-only movement ledger that only accepts known, active SKUs, locations and warehouses (see `docs/adr/0002-inventory-ledger.md` and `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
+- **Inventory:** stock adjustments, transfers and balances, per warehouse, on an append-only movement ledger. Reservations are tracked separately from on-hand stock, expire when configured, and prevent other movements from consuming reserved quantities (see `docs/adr/0002-inventory-ledger.md` and `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Locations:** warehouses, zones and locations, with location types, capacity and storage classes. Codes are unique per warehouse and never change (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Catalog:** items with their units of measure, barcodes, categories and units of measure; suppliers (with the items they supply, one primary per item); customers with ship-to and bill-to addresses (one default per type). A SKU is unique and never changes, and an item's base unit never changes (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Inbound:** orders (purchase orders and transfers) with numbered lines, expected dates and external references; advance ship notices announce shipments against them; receiving and putaway follow.
@@ -38,8 +38,8 @@ What exists today:
 
 What does not exist yet:
 
-- **Outbound fulfilment.** Sales-order intake, holds and cancellation are implemented; reservations,
-  allocation, waves, picking and packing remain.
+- **Outbound fulfilment.** Sales-order intake, holds and cancellation are implemented; linking
+  inventory reservations to orders, allocation, waves, picking and packing remain.
 - **Shipping and external integrations.** `shipping` and `integrations/` are still scaffolds.
 - **A finished frontend.** `apps/web-admin` is in early development. It is linted and built by its own CI job, but it is not covered by the root Prettier setup. `apps/mobile-scanner` is a placeholder.
 
