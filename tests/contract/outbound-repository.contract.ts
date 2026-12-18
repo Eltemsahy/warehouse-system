@@ -307,6 +307,28 @@ export function outboundRepositoryContract(
       });
     });
 
+    it("packs only picked orders and appends the packed status", async () => {
+      const repository = await factory();
+      const open = await stored(repository);
+      await expect(repository.packOrder(open.id, open.version, null)).rejects.toBeInstanceOf(
+        RuleViolationError,
+      );
+
+      const picked = await stored(repository, { status: "PICKED" }, 1);
+      const packed = await repository.packOrder(picked.id, picked.version, null);
+      expect(packed).toMatchObject({
+        status: "PACKED",
+        version: picked.version + 1,
+        statusHistory: [
+          { fromStatus: null, toStatus: "PICKED" },
+          { fromStatus: "PICKED", toStatus: "PACKED", reason: "Order packed" },
+        ],
+      });
+      await expect(repository.packOrder(packed.id, packed.version, null)).rejects.toBeInstanceOf(
+        RuleViolationError,
+      );
+    });
+
     it("allocates through backorder with version checks and status history", async () => {
       const repository = await factory();
       const created = await stored(repository);

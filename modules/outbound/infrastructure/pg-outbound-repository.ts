@@ -481,6 +481,18 @@ export class PgOutboundRepository implements OutboundRepository {
     });
   }
 
+  async packOrder(
+    orderId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
+      if (order.status !== "PICKED")
+        throw new RuleViolationError("only fully picked orders can be packed");
+      await this.changeStatus(client, order, "PACKED", "Order packed", by, null);
+    });
+  }
+
   async changeFulfillmentStatus(
     orderId: string,
     expectedVersion: number,

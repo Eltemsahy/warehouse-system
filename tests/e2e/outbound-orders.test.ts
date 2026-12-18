@@ -177,6 +177,7 @@ describe("outbound order API", () => {
       ],
       statusHistory: [{ fromStatus: null, toStatus: "OPEN" }],
     });
+    expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 1 })).status).toBe(422);
     expect((await call(base, "GET", "/orders/OB-00000001")).body?.number).toBe("OB-00000001");
     expect((await call(base, "GET", "/orders?customerCode=ACME")).body?.items).toHaveLength(1);
   });
@@ -402,6 +403,24 @@ describe("outbound order API", () => {
     });
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+    const held = await call(base, "POST", "/orders/OB-00000001/holds", {
+      version: 5,
+      reason: "Shipping review",
+    });
+    expect(held.body).toMatchObject({ status: "ON_HOLD", version: 6 });
+    expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 6 })).status).toBe(422);
+    const releasedHold = await call(
+      base,
+      "DELETE",
+      `/orders/OB-00000001/holds/${String(held.body?.holds?.[0]?.id)}`,
+      {
+        version: 6,
+      },
+    );
+    expect(releasedHold.body).toMatchObject({ status: "PICKED", version: 7 });
+    const packed = await call(base, "POST", "/orders/OB-00000001/pack", { version: 7 });
+    expect(packed.body).toMatchObject({ status: "PACKED", version: 8 });
+    expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 8 })).status).toBe(422);
     expect(
       (
         await call(base, "POST", "/waves", {

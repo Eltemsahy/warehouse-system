@@ -282,6 +282,17 @@ export class OrderService {
     });
   }
 
+  async pack(
+    warehouseId: string,
+    number: string,
+    version: number,
+  ): Promise<Result<OutboundOrderDetails, OutboundError>> {
+    const found = await this.get(warehouseId, number);
+    if (!found.ok) return found;
+    if (found.value.status !== "PICKED") return violation("only fully picked orders can be packed");
+    return attempt(() => this.repository.packOrder(found.value.id, version, currentActor()));
+  }
+
   async allocate(
     warehouseId: string,
     number: string,

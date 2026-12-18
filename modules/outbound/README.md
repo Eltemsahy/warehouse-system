@@ -14,5 +14,10 @@ must not be treated as the final inventory eligibility policy. Reservation write
 changes are separately persisted; failed status changes release newly created reservations, and
 retries can resume from reservations already linked to the order line.
 
+Pick confirmation settles reservations and records ISSUE movements atomically; short picks leave
+only the unpicked remainder backordered. Packing confirmation moves a fully picked order to
+`PACKED` after any active hold is released. Carrier handoff and shipment tracking are not part of
+this slice.
+
 Layers: `api/` -> `application/` -> `domain/` <- `infrastructure/`. Expose only what's needed
 through `index.ts`. Own schema: `outbound`.

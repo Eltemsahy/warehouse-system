@@ -170,6 +170,18 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     return this.aggregate(orderId);
   }
 
+  async packOrder(
+    orderId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    const order = this.requireVersion(orderId, expectedVersion);
+    if (order.status !== "PICKED")
+      throw new RuleViolationError("only fully picked orders can be packed");
+    this.recordStatus(order, "PACKED", "Order packed", by, new Date(), null);
+    return this.aggregate(orderId);
+  }
+
   private requireVersion(orderId: string, expectedVersion: number): OutboundOrder {
     const order = this.orders.get(orderId);
     if (!order) throw new NotFoundError("order");

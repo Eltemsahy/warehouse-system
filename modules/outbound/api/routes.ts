@@ -219,6 +219,19 @@ export function outboundRoutes(orders: OrderService, waves: PickWaveService) {
     );
   });
 
+  router.post("/warehouses/:warehouseId/orders/:number/pack", async (req, res) => {
+    const path = z.object({ warehouseId, number }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = cancelInput.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await orders.pack(path.data.warehouseId.toLowerCase(), path.data.number, body.data.version),
+      200,
+      presentOrder,
+    );
+  });
+
   router.post("/warehouses/:warehouseId/orders/:number/allocate", async (req, res) => {
     const path = z.object({ warehouseId, number }).safeParse(req.params);
     if (!path.success) return res.status(400).json(path.error.flatten());

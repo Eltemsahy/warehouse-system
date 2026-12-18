@@ -59,6 +59,11 @@ export interface OutboundRepository {
     expectedVersion: number,
     by: string | null,
   ): Promise<OutboundOrderDetails>;
+  packOrder(
+    orderId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails>;
   changeFulfillmentStatus(
     orderId: string,
     expectedVersion: number,
