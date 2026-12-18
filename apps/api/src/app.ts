@@ -197,6 +197,20 @@ export function buildApp() {
       release: async (reservationId, by) => {
         await inventory.releaseReservation(reservationId, by);
       },
+      retainReservationForPick: async (input, transaction) =>
+        (await inventory.retainReservationForPick(
+          {
+            id: input.reservationId,
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            locationId: input.locationId,
+            allocatedQuantity: input.allocatedQuantity,
+            pickedQuantity: input.pickedQuantity,
+            orderLineId: input.orderLineId,
+            createdBy: input.createdBy,
+          },
+          transaction,
+        )) !== null,
       settleReservation: async (input, transaction) =>
         (await inventory.settleReservation(
           {

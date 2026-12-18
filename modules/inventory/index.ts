@@ -41,6 +41,23 @@ export function createInventoryModule(
       }
     },
     releaseReservation: (id: string, by?: string | null) => ledger.releaseReservation(id, by),
+    retainReservationForPick: async (
+      input: Parameters<StockLedger["retainReservationForPick"]>[0],
+      transaction: Parameters<StockLedger["retainReservationForPick"]>[1],
+    ) => {
+      try {
+        return await ledger.retainReservationForPick(input, transaction);
+      } catch (error) {
+        if (
+          error instanceof InsufficientAvailableStockError ||
+          error instanceof InsufficientStockError ||
+          error instanceof ReservationConflictError ||
+          error instanceof ReservationNotFoundError
+        )
+          return null;
+        throw error;
+      }
+    },
     settleReservation: async (
       input: Parameters<StockLedger["settleReservation"]>[0],
       transaction: Parameters<StockLedger["settleReservation"]>[1],

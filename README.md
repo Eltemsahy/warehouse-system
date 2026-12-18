@@ -1,6 +1,6 @@
 # Warehouse & Logistics Management System
 
-A modular monolith for warehouse and logistics operations, built with TypeScript, Express and PostgreSQL. Inventory is implemented today; inbound, outbound, shipping and the rest are planned.
+A modular monolith for warehouse and logistics operations, built with TypeScript, Express and PostgreSQL. Inventory, inbound and core outbound workflows are implemented; cycle counting, replenishment and external integrations remain in progress.
 
 ## Contents
 
@@ -40,9 +40,10 @@ What does not exist yet:
 
 - **Outbound fulfilment.** Sales-order intake, holds, cancellation, allocation and backorder
   handling, wave-based pick lists, transactional pick confirmation with short-pick backorders,
-  packing, and manual shipment dispatch with carrier/tracking capture are implemented. Carrier
-  integrations remain out of scope. Current allocation uses on-hand quantities by location;
-  lot/serial and quality-status eligibility are not yet integrated.
+  verified carton-based packing sessions, and manual shipment dispatch with carrier/tracking
+  capture are implemented. Picked stock remains reserved until packing closes, when ISSUE movements
+  are posted atomically. Carrier integrations remain out of scope. Current allocation uses on-hand
+  quantities by location; lot/serial and quality-status eligibility are not yet integrated.
 - **External integrations.** Carrier-service integrations and `integrations/` remain scaffolds.
 - **A finished frontend.** `apps/web-admin` is in early development. It is linted and built by its own CI job, but it is not covered by the root Prettier setup. `apps/mobile-scanner` is a placeholder.
 
@@ -319,35 +320,41 @@ curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/locations/warehous
 
 ### Catalog
 
-| Method            | Path                                                            | Purpose                                                                                              |
-| ----------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `POST`, `GET`     | `/catalog/items`                                                | Create an item (its base unit is created for you); list with filters and paging                      |
-| `GET`, `PATCH`    | `/catalog/items/:sku`                                           | Read an item with its units; update it                                                               |
-| `GET`, `POST`     | `/catalog/items/:sku/units`                                     | List or add the item's units (case, pallet, ...)                                                     |
-| `PATCH`           | `/catalog/items/:sku/units/:uom`                                | Change a unit's quantity or dimensions                                                               |
-| `GET`, `POST`     | `/catalog/items/:sku/barcodes`                                  | List or add the item's barcodes (each identifies one unit)                                           |
-| `DELETE`          | `/catalog/items/:sku/barcodes/:barcode`                         | Remove a barcode                                                                                     |
-| `GET`             | `/catalog/barcodes/:barcode`                                    | Scan: which item, unit and quantity does this barcode stand for?                                     |
-| `POST`, `GET`     | `/catalog/suppliers`                                            | Create a supplier; list with filters and paging                                                      |
-| `GET`, `PATCH`    | `/catalog/suppliers/:code`                                      | Read a supplier; change its name, status or lead time                                                |
-| `GET`             | `/catalog/items/:sku/suppliers`                                 | The item's suppliers, the primary one first                                                          |
-| `PUT`, `DELETE`   | `/catalog/items/:sku/suppliers/:supplierCode`                   | Link a supplier to the item (or change the link); unlink it                                          |
-| `POST`, `GET`     | `/catalog/customers`                                            | Create a customer; list with filters and paging                                                      |
-| `GET`, `PATCH`    | `/catalog/customers/:code`                                      | Read a customer; change its name, status or default carrier service                                  |
-| `GET`, `POST`     | `/catalog/customers/:code/addresses`                            | List a customer's addresses (filter by type); add one                                                |
-| `PATCH`, `DELETE` | `/catalog/customers/:code/addresses/:addressId`                 | Edit an address in place; remove it                                                                  |
-| `POST`, `GET`     | `/inbound/warehouses/:warehouseId/orders`                       | Create an inbound order with its lines; list a warehouse's orders (filter by status, type, supplier) |
-| `GET`, `PATCH`    | `/inbound/warehouses/:warehouseId/orders/:number`               | Read an order with its lines; change its expected date or external reference                         |
-| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/cancel`        | Cancel an order that is still expected or arriving                                                   |
-| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/lines`         | Add a line (while the order is expected)                                                             |
-| `PATCH`, `DELETE` | `/inbound/warehouses/:warehouseId/orders/:number/lines/:lineNo` | Change a line's unit or quantity; remove it (`?version=`)                                            |
-| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/asns`          | Announce a shipment against an order (moves it to arriving)                                          |
-| `GET`             | `/inbound/warehouses/:warehouseId/asns`                         | List ASNs (filter by status or order)                                                                |
-| `GET`, `PATCH`    | `/inbound/warehouses/:warehouseId/asns/:asnNumber`              | Read an ASN with its lines; change its carrier, tracking number or ETA                               |
-| `POST`            | `/inbound/warehouses/:warehouseId/asns/:asnNumber/cancel`       | Cancel an ASN that has not arrived; the order returns to expected if it was the last                 |
-| `GET`, `POST`     | `/catalog/categories`                                           | List or create categories (a tree)                                                                   |
-| `PATCH`           | `/catalog/categories/:code`                                     | Rename a category                                                                                    |
-| `GET`, `POST`     | `/catalog/uoms`                                                 | List or add units of measure (EA, CS and PL are seeded)                                              |
+| Method            | Path                                                                                             | Purpose                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `POST`, `GET`     | `/catalog/items`                                                                                 | Create an item (its base unit is created for you); list with filters and paging                      |
+| `GET`, `PATCH`    | `/catalog/items/:sku`                                                                            | Read an item with its units; update it                                                               |
+| `GET`, `POST`     | `/catalog/items/:sku/units`                                                                      | List or add the item's units (case, pallet, ...)                                                     |
+| `PATCH`           | `/catalog/items/:sku/units/:uom`                                                                 | Change a unit's quantity or dimensions                                                               |
+| `GET`, `POST`     | `/catalog/items/:sku/barcodes`                                                                   | List or add the item's barcodes (each identifies one unit)                                           |
+| `DELETE`          | `/catalog/items/:sku/barcodes/:barcode`                                                          | Remove a barcode                                                                                     |
+| `GET`             | `/catalog/barcodes/:barcode`                                                                     | Scan: which item, unit and quantity does this barcode stand for?                                     |
+| `POST`, `GET`     | `/catalog/suppliers`                                                                             | Create a supplier; list with filters and paging                                                      |
+| `GET`, `PATCH`    | `/catalog/suppliers/:code`                                                                       | Read a supplier; change its name, status or lead time                                                |
+| `GET`             | `/catalog/items/:sku/suppliers`                                                                  | The item's suppliers, the primary one first                                                          |
+| `PUT`, `DELETE`   | `/catalog/items/:sku/suppliers/:supplierCode`                                                    | Link a supplier to the item (or change the link); unlink it                                          |
+| `POST`, `GET`     | `/catalog/customers`                                                                             | Create a customer; list with filters and paging                                                      |
+| `GET`, `PATCH`    | `/catalog/customers/:code`                                                                       | Read a customer; change its name, status or default carrier service                                  |
+| `GET`, `POST`     | `/catalog/customers/:code/addresses`                                                             | List a customer's addresses (filter by type); add one                                                |
+| `PATCH`, `DELETE` | `/catalog/customers/:code/addresses/:addressId`                                                  | Edit an address in place; remove it                                                                  |
+| `POST`, `GET`     | `/inbound/warehouses/:warehouseId/orders`                                                        | Create an inbound order with its lines; list a warehouse's orders (filter by status, type, supplier) |
+| `GET`, `PATCH`    | `/inbound/warehouses/:warehouseId/orders/:number`                                                | Read an order with its lines; change its expected date or external reference                         |
+| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/cancel`                                         | Cancel an order that is still expected or arriving                                                   |
+| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/lines`                                          | Add a line (while the order is expected)                                                             |
+| `PATCH`, `DELETE` | `/inbound/warehouses/:warehouseId/orders/:number/lines/:lineNo`                                  | Change a line's unit or quantity; remove it (`?version=`)                                            |
+| `POST`            | `/inbound/warehouses/:warehouseId/orders/:number/asns`                                           | Announce a shipment against an order (moves it to arriving)                                          |
+| `GET`             | `/inbound/warehouses/:warehouseId/asns`                                                          | List ASNs (filter by status or order)                                                                |
+| `GET`, `PATCH`    | `/inbound/warehouses/:warehouseId/asns/:asnNumber`                                               | Read an ASN with its lines; change its carrier, tracking number or ETA                               |
+| `POST`            | `/inbound/warehouses/:warehouseId/asns/:asnNumber/cancel`                                        | Cancel an ASN that has not arrived; the order returns to expected if it was the last                 |
+| `GET`, `POST`     | `/outbound/carton-types`                                                                         | List carton types; add a type                                                                        |
+| `PATCH`           | `/outbound/carton-types/:code`                                                                   | Rename or deactivate a carton type                                                                   |
+| `POST`            | `/outbound/warehouses/:warehouseId/orders/:number/packing-sessions`                              | Start the order's single packing session                                                             |
+| `POST`            | `/outbound/warehouses/:warehouseId/orders/:number/packing-sessions/:sessionId/cartons`           | Add a carton to an open session                                                                      |
+| `DELETE`          | `/outbound/warehouses/:warehouseId/orders/:number/packing-sessions/:sessionId/cartons/:cartonId` | Remove a carton from an open session                                                                 |
+| `POST`            | `/outbound/warehouses/:warehouseId/orders/:number/packing-sessions/:sessionId/close`             | Verify carton quantities, issue stock and pack the order                                             |
+| `GET`, `POST`     | `/catalog/categories`                                                                            | List or create categories (a tree)                                                                   |
+| `PATCH`           | `/catalog/categories/:code`                                                                      | Rename a category                                                                                    |
+| `GET`, `POST`     | `/catalog/uoms`                                                                                  | List or add units of measure (EA, CS and PL are seeded)                                              |
 
 Updates (`PATCH`) must send the `version` you last read; a stale one gives `409`. SKUs, codes and an item's base unit can never be changed, and neither can the tracking flags (`isLotTracked`, `isSerialTracked`, `hasExpiry`) once the item exists: a body that contains them is rejected with `400`. Retire an item with `"status": "INACTIVE"`. Stock is counted in whole numbers of the base unit, and each unit says how many base units it holds (`qtyInBase`; the base unit is always 1). A barcode identifies an item in one unit, so scanning a case barcode returns the item and `qtyInBase` 12. Barcodes match exactly (case-sensitive), are unique across all items, cannot be edited (remove and add instead), and an inactive item still scans, with its status shown. Percent-encode a `/` inside a SKU or barcode when you put it in a URL.
 

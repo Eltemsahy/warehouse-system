@@ -25,6 +25,12 @@ type ApiBody = Record<string, unknown> & {
   items?: Array<Record<string, unknown>>;
   orders?: Array<Record<string, unknown>>;
   pickList?: Array<Record<string, unknown>>;
+  packingSession?: {
+    id?: string;
+    status?: string;
+    version?: number;
+    cartons?: Array<Record<string, unknown>>;
+  };
 };
 
 const WAREHOUSE = "11111111-1111-4111-8111-111111111111";
@@ -85,6 +91,20 @@ async function start(stock: Array<{ sku: string; locationId: string; quantity: n
     release: async (reservationId, by) => {
       await inventory.releaseReservation(reservationId, by);
     },
+    retainReservationForPick: async (input, transaction) =>
+      (await inventory.retainReservationForPick(
+        {
+          id: input.reservationId,
+          warehouseId: input.warehouseId,
+          sku: input.sku,
+          locationId: input.locationId,
+          allocatedQuantity: input.allocatedQuantity,
+          pickedQuantity: input.pickedQuantity,
+          orderLineId: input.orderLineId,
+          createdBy: input.createdBy,
+        },
+        transaction,
+      )) !== null,
     settleReservation: async (input, transaction) =>
       (await inventory.settleReservation(
         {
@@ -138,6 +158,26 @@ async function call(
   };
 }
 
+async function callDirect(
+  base: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
+  const response = await fetch(`${base}/outbound${path}`, {
+    method,
+    headers: { "content-type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  return {
+    status: response.status,
+    body: text ? (JSON.parse(text) as ApiBody) : null,
+    replayed: response.headers.get("Idempotent-Replayed") === "true",
+  };
+}
+
 const address = {
   lines: ["12 Warehouse Road"],
   city: "Cairo",
@@ -177,7 +217,13 @@ describe("outbound order API", () => {
       ],
       statusHistory: [{ fromStatus: null, toStatus: "OPEN" }],
     });
-    expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 1 })).status).toBe(422);
+    expect(
+      (
+        await call(base, "POST", "/orders/OB-00000001/packing-sessions", {
+          version: 1,
+        })
+      ).status,
+    ).toBe(422);
     expect(
       (
         await call(base, "POST", "/orders/OB-00000001/ship", {
@@ -409,14 +455,20 @@ describe("outbound order API", () => {
         { lineNo: 2, pickedBaseQty: 24, remainingBaseQty: 0 },
       ],
     });
-    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
-    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
     const held = await call(base, "POST", "/orders/OB-00000001/holds", {
       version: 5,
       reason: "Shipping review",
     });
     expect(held.body).toMatchObject({ status: "ON_HOLD", version: 6 });
-    expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 6 })).status).toBe(422);
+    expect(
+      (
+        await call(base, "POST", "/orders/OB-00000001/packing-sessions", {
+          version: 6,
+        })
+      ).status,
+    ).toBe(422);
     const releasedHold = await call(
       base,
       "DELETE",
@@ -426,8 +478,79 @@ describe("outbound order API", () => {
       },
     );
     expect(releasedHold.body).toMatchObject({ status: "PICKED", version: 7 });
-    const packed = await call(base, "POST", "/orders/OB-00000001/pack", { version: 7 });
-    expect(packed.body).toMatchObject({ status: "PACKED", version: 8 });
+    const cartonType = await callDirect(base, "POST", "/carton-types", {
+      code: "BOX",
+      name: "Standard box",
+    });
+    expect(cartonType.status).toBe(201);
+    expect(
+      (
+        await callDirect(base, "POST", "/carton-types", {
+          code: "BOX",
+          name: "Duplicate box",
+        })
+      ).status,
+    ).toBe(409);
+    const session = await call(base, "POST", "/orders/OB-00000001/packing-sessions", {
+      version: 7,
+    });
+    expect(session.status).toBe(201);
+    expect(session.body).toMatchObject({
+      status: "PICKED",
+      packingSession: { status: "OPEN", version: 1, cartons: [] },
+    });
+    const sessionId = String(session.body?.packingSession?.id);
+    const firstCarton = await call(
+      base,
+      "POST",
+      `/orders/OB-00000001/packing-sessions/${sessionId}/cartons`,
+      {
+        version: 1,
+        cartonTypeCode: "BOX",
+        lines: [{ lineNo: 1, baseQuantity: 4 }],
+      },
+    );
+    expect(firstCarton.body).toMatchObject({
+      packingSession: {
+        version: 2,
+        cartons: [{ cartonTypeCode: "BOX", cartonTypeName: "Standard box" }],
+      },
+    });
+    const incompleteClose = await call(
+      base,
+      "POST",
+      `/orders/OB-00000001/packing-sessions/${sessionId}/close`,
+      { version: 2 },
+    );
+    expect(incompleteClose.status).toBe(422);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
+    await call(base, "POST", `/orders/OB-00000001/packing-sessions/${sessionId}/cartons`, {
+      version: 2,
+      cartonTypeCode: "BOX",
+      lines: [{ lineNo: 2, baseQuantity: 24 }],
+    });
+    const packed = await call(
+      base,
+      "POST",
+      `/orders/OB-00000001/packing-sessions/${sessionId}/close`,
+      { version: 3 },
+    );
+    expect(packed.body).toMatchObject({
+      status: "PACKED",
+      version: 8,
+      packingSession: { status: "CLOSED", version: 4, cartons: [{}, {}] },
+    });
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+    expect(
+      (
+        await callDirect(base, "PATCH", "/carton-types/BOX", {
+          version: 1,
+          isActive: false,
+        })
+      ).body,
+    ).toMatchObject({ code: "BOX", isActive: false, version: 2 });
     expect(
       (
         await call(base, "POST", "/orders/OB-00000001/ship", {
@@ -466,7 +589,13 @@ describe("outbound order API", () => {
         })
       ).status,
     ).toBe(422);
-    expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 8 })).status).toBe(422);
+    expect(
+      (
+        await call(base, "POST", "/orders/OB-00000001/packing-sessions", {
+          version: 9,
+        })
+      ).status,
+    ).toBe(422);
     expect(
       (
         await call(base, "POST", "/waves", {
@@ -516,8 +645,8 @@ describe("outbound order API", () => {
     expect((await call(base, "POST", "/orders/OB-00000001/cancel", { version: 5 })).status).toBe(
       422,
     );
-    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(1);
-    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
 
     const replenished = await inventory.adjust.execute({
       warehouseId: WAREHOUSE,

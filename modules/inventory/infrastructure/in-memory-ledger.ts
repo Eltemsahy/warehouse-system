@@ -126,6 +126,49 @@ export class InMemoryLedger implements StockLedger {
     return structuredClone(reservation);
   }
 
+  async retainReservationForPick(
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      allocatedQuantity: number;
+      pickedQuantity: number;
+      orderLineId: string;
+      createdBy: string | null;
+    },
+    _transaction: DatabaseTransaction,
+  ): Promise<StockReservation> {
+    const reservation = this.reservations.get(input.id);
+    if (!reservation) throw new ReservationNotFoundError();
+    if (
+      !reservationIsActive(reservation) ||
+      reservation.warehouseId !== input.warehouseId ||
+      reservation.sku !== input.sku ||
+      reservation.locationId !== input.locationId ||
+      reservation.quantity !== input.allocatedQuantity ||
+      reservation.referenceType !== "OUTBOUND_ORDER_LINE" ||
+      reservation.referenceId !== input.orderLineId ||
+      !Number.isSafeInteger(input.pickedQuantity) ||
+      input.pickedQuantity < 0 ||
+      input.pickedQuantity > input.allocatedQuantity
+    )
+      throw new ReservationConflictError("reservation does not match the pick task");
+
+    const now = new Date();
+    const updated: StockReservation =
+      input.pickedQuantity === 0
+        ? {
+            ...reservation,
+            status: "RELEASED",
+            releasedAt: now,
+            releasedBy: input.createdBy,
+          }
+        : { ...reservation, quantity: input.pickedQuantity };
+    this.reservations.set(input.id, updated);
+    return structuredClone(updated);
+  }
+
   async settleReservation(
     input: {
       id: string;
@@ -175,7 +218,7 @@ export class InMemoryLedger implements StockLedger {
           locationId: input.locationId,
           quantityDelta: -input.consumedQuantity,
           type: "ISSUE",
-          reason: "Outbound pick confirmed",
+          reason: "Outbound order packed",
           referenceId: input.pickTaskId,
         });
         await this.append([movement], [stockAdjusted(movement)]);

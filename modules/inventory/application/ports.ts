@@ -24,6 +24,20 @@ export interface StockLedger {
   reserve(input: ReserveStockInput): Promise<StockReservation>;
   /** Release an active reservation. Releasing it more than once is safe. */
   releaseReservation(id: string, by?: string | null): Promise<StockReservation>;
+  /** Keep only the quantity physically picked, or release the reservation for a zero pick. */
+  retainReservationForPick(
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      allocatedQuantity: number;
+      pickedQuantity: number;
+      orderLineId: string;
+      createdBy: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation>;
   settleReservation(
     input: {
       id: string;

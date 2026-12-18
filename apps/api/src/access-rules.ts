@@ -115,6 +115,9 @@ export const inboundRules: Rule[] = [
 ];
 
 export const outboundRules: Rule[] = [
+  get("/outbound/carton-types", "outbound.read"),
+  write("POST", "/outbound/carton-types", "outbound.manage"),
+  write("PATCH", "/outbound/carton-types/:code", "outbound.manage"),
   write("POST", "/outbound/warehouses/:warehouseId/orders", "outbound.manage", I),
   get("/outbound/warehouses/:warehouseId/orders", "outbound.read", I),
   get("/outbound/warehouses/:warehouseId/orders/:number", "outbound.read", I),
@@ -126,7 +129,30 @@ export const outboundRules: Rule[] = [
     I,
   ),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/cancel", "outbound.manage", I),
-  write("POST", "/outbound/warehouses/:warehouseId/orders/:number/pack", "outbound.pack", I),
+  write(
+    "POST",
+    "/outbound/warehouses/:warehouseId/orders/:number/packing-sessions",
+    "outbound.pack",
+    I,
+  ),
+  write(
+    "POST",
+    "/outbound/warehouses/:warehouseId/orders/:number/packing-sessions/:sessionId/cartons",
+    "outbound.pack",
+    I,
+  ),
+  write(
+    "DELETE",
+    "/outbound/warehouses/:warehouseId/orders/:number/packing-sessions/:sessionId/cartons/:cartonId",
+    "outbound.pack",
+    I,
+  ),
+  write(
+    "POST",
+    "/outbound/warehouses/:warehouseId/orders/:number/packing-sessions/:sessionId/close",
+    "outbound.pack",
+    I,
+  ),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/ship", "outbound.ship", I),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/allocate", "outbound.manage", I),
   write("POST", "/outbound/warehouses/:warehouseId/waves", "outbound.manage", I),

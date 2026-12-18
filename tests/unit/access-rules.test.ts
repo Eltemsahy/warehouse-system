@@ -120,9 +120,13 @@ describe("the rule table", () => {
     );
     expect(need("POST", "/inbound/warehouses/w/orders")).toBe("inbound.manage @warehouse");
     expect(need("GET", "/inbound/warehouses/w/orders/IB-00000001")).toBe("inbound.read @warehouse");
-    expect(need("POST", "/outbound/warehouses/w/orders/OB-00000001/pack")).toBe(
-      "outbound.pack @warehouse",
-    );
+    expect(
+      need(
+        "POST",
+        "/outbound/warehouses/w/orders/OB-00000001/packing-sessions/00000000-0000-4000-8000-000000000000/close",
+      ),
+    ).toBe("outbound.pack @warehouse");
+    expect(need("POST", "/outbound/carton-types")).toBe("outbound.manage");
     expect(need("POST", "/outbound/warehouses/w/orders/OB-00000001/ship")).toBe(
       "outbound.ship @warehouse",
     );

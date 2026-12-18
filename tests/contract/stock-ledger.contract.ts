@@ -298,6 +298,81 @@ export function stockLedgerContract(
       expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(0);
     });
 
+    it("keeps picked stock reserved without issuing it until packing closes", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku, orderLineId] = [newWarehouse(), uniqueSku(), randomUUID()];
+      await ledger.append([move(warehouseId, sku, "A-01", 10)]);
+      const reservation = await ledger.reserve({
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 6,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: orderLineId,
+      });
+
+      const retained = await ledger.retainReservationForPick(
+        {
+          id: reservation.id,
+          warehouseId,
+          sku,
+          locationId: "A-01",
+          allocatedQuantity: 6,
+          pickedQuantity: 4,
+          orderLineId,
+          createdBy: null,
+        },
+        null,
+      );
+      expect(retained).toMatchObject({ status: "ACTIVE", quantity: 4, consumedQuantity: 0 });
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(10);
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(6);
+
+      const issued = await ledger.settleReservation(
+        {
+          id: reservation.id,
+          warehouseId,
+          sku,
+          locationId: "A-01",
+          quantity: 4,
+          orderLineId,
+          consumedQuantity: 4,
+          pickTaskId: randomUUID(),
+          createdBy: null,
+        },
+        null,
+      );
+      expect(issued).toMatchObject({ status: "CONSUMED", quantity: 4, consumedQuantity: 4 });
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(6);
+
+      const zeroPickReservation = await ledger.reserve({
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 2,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: randomUUID(),
+      });
+      const released = await ledger.retainReservationForPick(
+        {
+          id: zeroPickReservation.id,
+          warehouseId,
+          sku,
+          locationId: "A-01",
+          allocatedQuantity: 2,
+          pickedQuantity: 0,
+          orderLineId: zeroPickReservation.referenceId,
+          createdBy: null,
+        },
+        null,
+      );
+      expect(released).toMatchObject({ status: "RELEASED", consumedQuantity: 0 });
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(6);
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(6);
+    });
+
     it("expires reservations and serializes concurrent reservations", async () => {
       const ledger = await factory();
       const [warehouseId, sku] = [newWarehouse(), uniqueSku()];

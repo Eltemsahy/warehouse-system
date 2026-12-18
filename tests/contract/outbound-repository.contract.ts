@@ -9,8 +9,10 @@ import {
 } from "../../modules/outbound/domain/errors.js";
 import type {
   OrderHold,
+  OutboundCartonType,
   OutboundOrder,
   OutboundOrderLine,
+  OutboundPackCarton,
   PickTask,
   PickWave,
 } from "../../modules/outbound/domain/model.js";
@@ -120,6 +122,63 @@ export function outboundRepositoryContract(
         created,
         Array.from({ length: lineCount }, (_, index) => line(created.id, index + 1)),
       );
+    }
+
+    async function pickedOrder(repository: OutboundRepository) {
+      const created = await stored(repository, {}, 1);
+      const allocated = await repository.changeFulfillmentStatus(
+        created.id,
+        created.version,
+        "ALLOCATED",
+        null,
+      );
+      const pickWave: PickWave = {
+        id: randomUUID(),
+        number: await repository.nextPickWaveNumber(),
+        warehouseId: allocated.warehouseId,
+        status: "RELEASED",
+        createdAt: new Date(),
+        createdBy: null,
+      };
+      const pickTask: PickTask = {
+        id: randomUUID(),
+        waveId: pickWave.id,
+        orderId: allocated.id,
+        orderNumber: allocated.number,
+        orderLineId: allocated.lines[0]!.id,
+        lineNo: 1,
+        reservationId: randomUUID(),
+        sku: allocated.lines[0]!.sku,
+        locationId: "A-01",
+        quantity: allocated.lines[0]!.orderedBaseQty,
+        pickedQuantity: 0,
+        status: "OPEN",
+        version: 1,
+        issuePosted: false,
+      };
+      await repository.createPickWave(
+        pickWave,
+        [
+          {
+            orderId: allocated.id,
+            orderNumber: allocated.number,
+            expectedVersion: allocated.version,
+          },
+        ],
+        [pickTask],
+      );
+      await unitOfWork.execute((transaction) =>
+        repository.confirmPickTask(
+          pickTask.id,
+          pickTask.version,
+          pickTask.quantity,
+          null,
+          transaction,
+        ),
+      );
+      const picked = await repository.getOrder(allocated.warehouseId, allocated.number);
+      if (!picked) throw new Error("expected a picked order");
+      return picked;
     }
 
     it("generates increasing outbound order numbers", async () => {
@@ -307,26 +366,102 @@ export function outboundRepositoryContract(
       });
     });
 
-    it("packs only picked orders and appends the packed status", async () => {
+    it("packs a picked order only after verified cartons are added", async () => {
       const repository = await factory();
       const open = await stored(repository);
-      await expect(repository.packOrder(open.id, open.version, null)).rejects.toBeInstanceOf(
-        RuleViolationError,
-      );
+      await expect(
+        repository.startPackingSession(open.id, open.version, randomUUID(), null),
+      ).rejects.toBeInstanceOf(RuleViolationError);
 
-      const picked = await stored(repository, { status: "PICKED" }, 1);
-      const packed = await repository.packOrder(picked.id, picked.version, null);
+      const picked = await pickedOrder(repository);
+      const now = new Date();
+      const cartonType: OutboundCartonType = {
+        code: `BOX-${unique()}`,
+        name: "Standard box",
+        isActive: true,
+        ...audit(),
+      };
+      await repository.createCartonType(cartonType);
+      const sessionOrder = await repository.startPackingSession(
+        picked.id,
+        picked.version,
+        randomUUID(),
+        null,
+      );
+      const sessionId = sessionOrder.packingSession!.id;
+      const pickedLine = picked.lines[0]!;
+      const cartonTypeOff = await repository.updateCartonType(
+        cartonType.code,
+        undefined,
+        false,
+        cartonType.version,
+        null,
+      );
+      expect(cartonTypeOff).toMatchObject({ isActive: false, version: 2 });
+      const carton: OutboundPackCarton = {
+        id: randomUUID(),
+        sessionId,
+        cartonTypeCode: cartonType.code,
+        cartonTypeName: "",
+        createdAt: now,
+        createdBy: null,
+        lines: [
+          {
+            orderLineId: pickedLine.id,
+            lineNo: pickedLine.lineNo,
+            sku: pickedLine.sku,
+            baseQuantity: pickedLine.pickedBaseQty - 1,
+          },
+        ],
+      };
+      await expect(
+        repository.addPackCarton(picked.id, sessionId, 1, carton),
+      ).rejects.toBeInstanceOf(RuleViolationError);
+      await repository.updateCartonType(
+        cartonType.code,
+        undefined,
+        true,
+        cartonTypeOff.version,
+        null,
+      );
+      const withCarton = await repository.addPackCarton(picked.id, sessionId, 1, carton);
+      expect(withCarton.packingSession).toMatchObject({
+        status: "OPEN",
+        version: 2,
+        cartons: [{ cartonTypeName: "Standard box", lines: [{ baseQuantity: 2 }] }],
+      });
+      await expect(
+        unitOfWork.execute((transaction) =>
+          repository.closePackingSession(picked.id, sessionId, 2, null, transaction),
+        ),
+      ).rejects.toBeInstanceOf(RuleViolationError);
+      await repository.removePackCarton(picked.id, sessionId, carton.id, 2, null);
+      const completeCarton: OutboundPackCarton = {
+        ...carton,
+        id: randomUUID(),
+        lines: [{ ...carton.lines[0]!, baseQuantity: pickedLine.pickedBaseQty }],
+      };
+      await repository.addPackCarton(picked.id, sessionId, 3, completeCarton);
+      const packed = await unitOfWork.execute((transaction) =>
+        repository.closePackingSession(picked.id, sessionId, 4, null, transaction),
+      );
       expect(packed).toMatchObject({
         status: "PACKED",
         version: picked.version + 1,
+        packingSession: { status: "CLOSED", version: 5 },
         statusHistory: [
-          { fromStatus: null, toStatus: "PICKED" },
-          { fromStatus: "PICKED", toStatus: "PACKED", reason: "Order packed" },
+          { fromStatus: null, toStatus: "OPEN" },
+          { fromStatus: "OPEN", toStatus: "ALLOCATED" },
+          { fromStatus: "ALLOCATED", toStatus: "PICKING" },
+          { fromStatus: "PICKING", toStatus: "PICKED" },
+          { fromStatus: "PICKED", toStatus: "PACKED", reason: "Packing session closed" },
         ],
       });
-      await expect(repository.packOrder(packed.id, packed.version, null)).rejects.toBeInstanceOf(
-        RuleViolationError,
-      );
+      await expect(
+        unitOfWork.execute((transaction) =>
+          repository.closePackingSession(picked.id, sessionId, 5, null, transaction),
+        ),
+      ).rejects.toBeInstanceOf(RuleViolationError);
     });
 
     it("allocates through backorder with version checks and status history", async () => {
@@ -422,6 +557,7 @@ export function outboundRepositoryContract(
         pickedQuantity: 0,
         status: "OPEN",
         version: 1,
+        issuePosted: false,
       };
       const released = await repository.createPickWave(
         wave,

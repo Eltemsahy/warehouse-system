@@ -119,6 +119,7 @@ export class PickWaveService {
           pickedQuantity: 0,
           status: "OPEN",
           version: 1,
+          issuePosted: false,
         });
       }
       if (
@@ -227,21 +228,20 @@ export class PickWaveService {
     const stock = this.stock;
     if (!stock) throw new RuleViolationError("inventory reservations are not configured");
     const actor = currentActor();
-    const settled = await stock.settleReservation(
+    const retained = await stock.retainReservationForPick(
       {
         reservationId: task.reservationId,
         warehouseId: order.warehouseId,
         sku: task.sku,
         locationId: task.locationId,
-        quantity: task.quantity,
+        allocatedQuantity: task.quantity,
+        pickedQuantity,
         orderLineId: task.orderLineId,
-        consumedQuantity: pickedQuantity,
-        pickTaskId: task.id,
         createdBy: actor,
       },
       transaction,
     );
-    if (!settled) throw new RuleViolationError("the stock reservation could not be settled");
+    if (!retained) throw new RuleViolationError("the stock reservation could not be retained");
     const result = await this.repository.confirmPickTask(
       task.id,
       version,

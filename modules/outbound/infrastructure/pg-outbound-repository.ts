@@ -5,6 +5,7 @@ import type {
   OrderFilter,
   OrderPage,
   OutboundRepository,
+  PackingContext,
   PickWaveFilter,
   PickWaveOrderVersion,
 } from "../application/ports.js";
@@ -12,9 +13,13 @@ import { ConflictError, NotFoundError, RuleViolationError } from "../domain/erro
 import type {
   OrderHold,
   OrderStatusChange,
+  OutboundCartonType,
   OutboundOrder,
   OutboundOrderDetails,
   OutboundOrderLine,
+  OutboundPackCarton,
+  OutboundPackCartonLine,
+  OutboundPackingSession,
   PickTask,
   PickWave,
   PickWaveDetails,
@@ -22,6 +27,7 @@ import type {
   PickTaskConfirmationContext,
   OutboundShipment,
 } from "../domain/model.js";
+import { MAX_CARTONS } from "../domain/model.js";
 
 interface OrderRow {
   id: string;
@@ -83,6 +89,47 @@ interface ShipmentRow {
   shipped_by: string | null;
 }
 
+interface CartonTypeRow {
+  code: string;
+  name: string;
+  is_active: boolean;
+  created_at: Date;
+  updated_at: Date;
+  created_by: string | null;
+  updated_by: string | null;
+  version: number;
+}
+
+interface PackingSessionRow {
+  id: string;
+  order_id: string;
+  status: OutboundPackingSession["status"];
+  created_at: Date;
+  updated_at: Date;
+  created_by: string | null;
+  updated_by: string | null;
+  closed_at: Date | null;
+  closed_by: string | null;
+  version: number;
+}
+
+interface PackCartonRow {
+  id: string;
+  session_id: string;
+  carton_type_code: string;
+  carton_type_name: string;
+  created_at: Date;
+  created_by: string | null;
+}
+
+interface PackCartonLineRow {
+  carton_id: string;
+  order_line_id: string;
+  line_no: number;
+  sku: string;
+  base_quantity: number;
+}
+
 interface PickWaveRow {
   id: string;
   warehouse_id: string;
@@ -113,6 +160,7 @@ interface PickTaskRow {
   picked_quantity: number;
   status: "OPEN" | "COMPLETE";
   version: number;
+  issue_posted: boolean;
 }
 
 const ORDER_COLUMNS = `id, warehouse_id, number, customer_code, external_ref, status,
@@ -179,6 +227,34 @@ const toShipment = (row: ShipmentRow): OutboundShipment => ({
   shippedBy: row.shipped_by,
 });
 
+const toCartonType = (row: CartonTypeRow): OutboundCartonType => ({
+  code: row.code,
+  name: row.name,
+  isActive: row.is_active,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  createdBy: row.created_by,
+  updatedBy: row.updated_by,
+  version: row.version,
+});
+
+const toPackingSession = (
+  row: PackingSessionRow,
+  cartons: OutboundPackCarton[],
+): OutboundPackingSession => ({
+  id: row.id,
+  orderId: row.order_id,
+  status: row.status,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  createdBy: row.created_by,
+  updatedBy: row.updated_by,
+  closedAt: row.closed_at,
+  closedBy: row.closed_by,
+  version: row.version,
+  cartons,
+});
+
 const toPickWave = (row: PickWaveRow): PickWave => ({
   id: row.id,
   number: row.number,
@@ -209,6 +285,7 @@ const toPickTask = (row: PickTaskRow): PickTask => ({
   pickedQuantity: row.picked_quantity,
   status: row.status,
   version: row.version,
+  issuePosted: row.issue_posted,
 });
 
 const first = <T>(rows: T[]): T => {
@@ -220,7 +297,9 @@ const first = <T>(rows: T[]): T => {
 class StaleVersion extends Error {}
 
 function translate(error: unknown): never {
-  const pgError = error as { code?: string };
+  const pgError = error as { code?: string; constraint?: string };
+  if (pgError.code === "23505" && pgError.constraint === "pack_session_order_id_key")
+    throw new ConflictError("a packing session already exists for this order");
   if (pgError.code === "23505")
     throw new ConflictError("an active order with this external reference already exists");
   if (pgError.code === "23503") throw new RuleViolationError("a referenced row does not exist");
@@ -391,6 +470,15 @@ export class PgOutboundRepository implements OutboundRepository {
     }
   }
 
+  async pickedReservationIds(orderId: string, orderLineId: string): Promise<string[]> {
+    const { rows } = await this.pool.query<{ reservation_id: string }>(
+      `SELECT reservation_id FROM outbound.pick_task
+        WHERE order_id = $1 AND order_line_id = $2 AND picked_quantity > 0`,
+      [orderId, orderLineId],
+    );
+    return rows.map((row) => row.reservation_id);
+  }
+
   async listOrders(filter: OrderFilter): Promise<OrderPage> {
     const { rows } = await this.pool.query<OrderRow>(
       `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order
@@ -500,16 +588,325 @@ export class PgOutboundRepository implements OutboundRepository {
     });
   }
 
-  async packOrder(
+  async listCartonTypes(): Promise<OutboundCartonType[]> {
+    const { rows } = await this.pool.query<CartonTypeRow>(
+      `SELECT code, name, is_active, created_at, updated_at, created_by, updated_by, version
+         FROM outbound.carton_type ORDER BY code`,
+    );
+    return rows.map(toCartonType);
+  }
+
+  async createCartonType(cartonType: OutboundCartonType): Promise<OutboundCartonType> {
+    try {
+      const { rows } = await this.pool.query<CartonTypeRow>(
+        `INSERT INTO outbound.carton_type
+           (code, name, is_active, created_at, updated_at, created_by, updated_by, version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING code, name, is_active, created_at, updated_at, created_by, updated_by, version`,
+        [
+          cartonType.code,
+          cartonType.name,
+          cartonType.isActive,
+          cartonType.createdAt,
+          cartonType.updatedAt,
+          cartonType.createdBy,
+          cartonType.updatedBy,
+          cartonType.version,
+        ],
+      );
+      return toCartonType(first(rows));
+    } catch (error) {
+      const pgError = error as { code?: string; constraint?: string };
+      if (pgError.code === "23505" && pgError.constraint === "carton_type_pkey")
+        throw new ConflictError("a carton type with this code already exists");
+      return translate(error);
+    }
+  }
+
+  async updateCartonType(
+    code: string,
+    name: string | undefined,
+    isActive: boolean | undefined,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundCartonType> {
+    const { rows } = await this.pool.query<CartonTypeRow>(
+      `UPDATE outbound.carton_type
+          SET name = COALESCE($2, name), is_active = COALESCE($3, is_active),
+              updated_at = now(), updated_by = $4, version = version + 1
+        WHERE code = $1 AND version = $5
+        RETURNING code, name, is_active, created_at, updated_at, created_by, updated_by, version`,
+      [code, name ?? null, isActive ?? null, by, expectedVersion],
+    );
+    if (rows[0]) return toCartonType(rows[0]);
+    const current = await this.pool.query<{ version: number }>(
+      "SELECT version FROM outbound.carton_type WHERE code = $1",
+      [code],
+    );
+    if (!current.rows[0]) throw new NotFoundError("carton type");
+    throw new ConflictError(
+      `the carton type was changed by someone else (expected version ${expectedVersion}, found ${current.rows[0].version})`,
+    );
+  }
+
+  async startPackingSession(
     orderId: string,
     expectedVersion: number,
+    sessionId: string,
     by: string | null,
   ): Promise<OutboundOrderDetails> {
     return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
       if (order.status !== "PICKED")
         throw new RuleViolationError("only fully picked orders can be packed");
-      await this.changeStatus(client, order, "PACKED", "Order packed", by, null);
+      const activeHolds = await client.query(
+        "SELECT 1 FROM outbound.order_hold WHERE order_id = $1 AND released_at IS NULL LIMIT 1",
+        [orderId],
+      );
+      if ((activeHolds.rowCount ?? 0) > 0)
+        throw new RuleViolationError("an order with active holds cannot be packed");
+      await client.query(
+        `INSERT INTO outbound.pack_session
+           (id, order_id, status, created_at, updated_at, created_by, updated_by, version)
+         VALUES ($1, $2, 'OPEN', now(), now(), $3, $3, 1)`,
+        [sessionId, orderId, by],
+      );
     });
+  }
+
+  async addPackCarton(
+    orderId: string,
+    sessionId: string,
+    expectedVersion: number,
+    carton: OutboundPackCarton,
+  ): Promise<OutboundOrderDetails> {
+    return this.updatePackingSession(
+      orderId,
+      sessionId,
+      expectedVersion,
+      carton.createdBy,
+      async (client) => {
+        const { rows: orderRows } = await client.query<{
+          status: OutboundOrder["status"];
+        }>("SELECT status FROM outbound.sales_order WHERE id = $1", [orderId]);
+        if (orderRows[0]?.status !== "PICKED")
+          throw new RuleViolationError("only fully picked orders can be packed");
+        const activeHolds = await client.query(
+          "SELECT 1 FROM outbound.order_hold WHERE order_id = $1 AND released_at IS NULL LIMIT 1",
+          [orderId],
+        );
+        if ((activeHolds.rowCount ?? 0) > 0)
+          throw new RuleViolationError("an order with active holds cannot be packed");
+        const { rows: typeRows } = await client.query<{ name: string }>(
+          "SELECT name FROM outbound.carton_type WHERE code = $1 AND is_active = true",
+          [carton.cartonTypeCode],
+        );
+        const cartonType = typeRows[0];
+        if (!cartonType) throw new RuleViolationError("carton type does not exist or is inactive");
+        const count = await client.query<{ count: string }>(
+          "SELECT count(*)::text AS count FROM outbound.pack_carton WHERE session_id = $1",
+          [sessionId],
+        );
+        if (Number(count.rows[0]?.count ?? 0) >= MAX_CARTONS)
+          throw new RuleViolationError(`a packing session can have at most ${MAX_CARTONS} cartons`);
+        if (carton.lines.length === 0)
+          throw new RuleViolationError("a carton must contain at least one order line");
+
+        const lineIds = carton.lines.map((line) => line.orderLineId);
+        if (new Set(lineIds).size !== lineIds.length)
+          throw new RuleViolationError("a carton cannot repeat an order line");
+        const { rows: orderLineRows } = await client.query<{
+          id: string;
+          line_no: number;
+          sku: string;
+          picked_base_qty: number;
+        }>(
+          `SELECT id, line_no, sku, picked_base_qty
+           FROM outbound.sales_order_line WHERE order_id = $1 AND id = ANY($2::uuid[])`,
+          [orderId, lineIds],
+        );
+        if (orderLineRows.length !== carton.lines.length)
+          throw new RuleViolationError("carton line does not belong to this order");
+        const existing = await client.query<{
+          order_line_id: string;
+          quantity: string;
+        }>(
+          `SELECT l.order_line_id, sum(l.base_quantity)::text AS quantity
+           FROM outbound.pack_carton_line l
+           JOIN outbound.pack_carton c ON c.id = l.carton_id
+          WHERE c.session_id = $1 AND l.order_line_id = ANY($2::uuid[])
+          GROUP BY l.order_line_id`,
+          [sessionId, lineIds],
+        );
+        const packed = new Map(
+          existing.rows.map((row) => [row.order_line_id, Number(row.quantity)]),
+        );
+        const orderLines = new Map(orderLineRows.map((row) => [row.id, row]));
+        for (const line of carton.lines) {
+          const orderLine = orderLines.get(line.orderLineId);
+          if (!orderLine || orderLine.line_no !== line.lineNo || orderLine.sku !== line.sku)
+            throw new RuleViolationError("carton line does not belong to this order");
+          if ((packed.get(line.orderLineId) ?? 0) + line.baseQuantity > orderLine.picked_base_qty)
+            throw new RuleViolationError(
+              `carton quantities cannot exceed the picked quantity for order line ${line.lineNo}`,
+            );
+        }
+
+        await client.query(
+          `INSERT INTO outbound.pack_carton
+           (id, session_id, order_id, carton_type_code, carton_type_name, created_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+          [
+            carton.id,
+            sessionId,
+            orderId,
+            carton.cartonTypeCode,
+            cartonType.name,
+            carton.createdAt,
+            carton.createdBy,
+          ],
+        );
+        for (const line of carton.lines) {
+          await client.query(
+            `INSERT INTO outbound.pack_carton_line (carton_id, order_id, order_line_id, base_quantity)
+           VALUES ($1, $2, $3, $4)`,
+            [carton.id, orderId, line.orderLineId, line.baseQuantity],
+          );
+        }
+      },
+    );
+  }
+
+  async removePackCarton(
+    orderId: string,
+    sessionId: string,
+    cartonId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    return this.updatePackingSession(orderId, sessionId, expectedVersion, by, async (client) => {
+      await client.query("DELETE FROM outbound.pack_carton_line WHERE carton_id = $1", [cartonId]);
+      const result = await client.query(
+        "DELETE FROM outbound.pack_carton WHERE id = $1 AND session_id = $2",
+        [cartonId, sessionId],
+      );
+      if (result.rowCount !== 1) throw new NotFoundError("carton");
+    });
+  }
+
+  async getPackingContext(
+    warehouseId: string,
+    orderNumber: string,
+    sessionId: string,
+    transaction: DatabaseTransaction,
+  ): Promise<PackingContext | null> {
+    const db = transaction ?? this.pool;
+    const lock = transaction ? "FOR UPDATE OF s, o" : "";
+    const { rows } = await db.query<{ order_id: string }>(
+      `SELECT o.id AS order_id FROM outbound.sales_order o
+       JOIN outbound.pack_session s ON s.order_id = o.id
+       WHERE o.warehouse_id = $1 AND o.number = $2 AND s.id = $3
+       ${lock}`,
+      [warehouseId, orderNumber, sessionId],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const order = await this.aggregate(db, row.order_id);
+    const taskRows = await db.query<PickTaskRow>(
+      `SELECT id, wave_id, order_id, order_number, order_line_id, line_no, reservation_id,
+              sku, location_id, quantity, picked_quantity, status, version, issue_posted
+         FROM outbound.pick_task WHERE order_id = $1 ORDER BY wave_id, line_no, id`,
+      [row.order_id],
+    );
+    return { order, tasks: taskRows.rows.map(toPickTask) };
+  }
+
+  async closePackingSession(
+    orderId: string,
+    sessionId: string,
+    expectedVersion: number,
+    by: string | null,
+    transaction: DatabaseTransaction,
+  ): Promise<OutboundOrderDetails> {
+    if (!transaction) throw new Error("packing confirmation requires a database transaction");
+    const { rows: orderRows } = await transaction.query<OrderRow>(
+      `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order WHERE id = $1 FOR UPDATE`,
+      [orderId],
+    );
+    const orderRow = orderRows[0];
+    if (!orderRow) throw new NotFoundError("order");
+    const order = toOrder(orderRow);
+    if (order.status !== "PICKED")
+      throw new RuleViolationError("only fully picked orders can be packed");
+    const activeHolds = await transaction.query(
+      "SELECT 1 FROM outbound.order_hold WHERE order_id = $1 AND released_at IS NULL LIMIT 1",
+      [orderId],
+    );
+    if ((activeHolds.rowCount ?? 0) > 0)
+      throw new RuleViolationError("an order with active holds cannot be packed");
+    const { rows: sessionRows } = await transaction.query<PackingSessionRow>(
+      `SELECT id, order_id, status, created_at, updated_at, created_by, updated_by,
+              closed_at, closed_by, version
+         FROM outbound.pack_session WHERE id = $1 AND order_id = $2 FOR UPDATE`,
+      [sessionId, orderId],
+    );
+    const session = sessionRows[0];
+    if (!session) throw new NotFoundError("packing session");
+    if (session.version !== expectedVersion)
+      throw new ConflictError(
+        `the packing session was changed by someone else (expected version ${expectedVersion}, found ${session.version})`,
+      );
+    if (session.status !== "OPEN")
+      throw new RuleViolationError("only an open packing session can be closed");
+    const totals = await transaction.query<{
+      line_id: string;
+      picked_base_qty: number;
+      packed_base_qty: string;
+    }>(
+      `SELECT l.id AS line_id, l.picked_base_qty,
+              COALESCE(sum(pcl.base_quantity), 0)::text AS packed_base_qty
+         FROM outbound.sales_order_line l
+         LEFT JOIN outbound.pack_carton_line pcl ON pcl.order_line_id = l.id
+         LEFT JOIN outbound.pack_carton pc
+           ON pc.id = pcl.carton_id AND pc.session_id = $2
+        WHERE l.order_id = $1
+        GROUP BY l.id, l.picked_base_qty`,
+      [orderId, sessionId],
+    );
+    if (totals.rowCount === 0)
+      throw new RuleViolationError("an order needs at least one line to be packed");
+    if (totals.rows.some((row) => Number(row.packed_base_qty) !== row.picked_base_qty))
+      throw new RuleViolationError("carton quantities must match all picked order quantities");
+    const { rowCount: cartonCount } = await transaction.query(
+      `SELECT 1 FROM outbound.pack_carton c
+        WHERE c.session_id = $1
+          AND NOT EXISTS (SELECT 1 FROM outbound.pack_carton_line l WHERE l.carton_id = c.id)
+        LIMIT 1`,
+      [sessionId],
+    );
+    if ((cartonCount ?? 0) > 0)
+      throw new RuleViolationError("every carton must contain at least one order line");
+    const { rowCount: anyCarton } = await transaction.query(
+      "SELECT 1 FROM outbound.pack_carton WHERE session_id = $1 LIMIT 1",
+      [sessionId],
+    );
+    if ((anyCarton ?? 0) === 0)
+      throw new RuleViolationError("a packing session needs at least one carton");
+
+    await transaction.query(
+      `UPDATE outbound.pick_task
+          SET issue_posted = true
+        WHERE order_id = $1 AND picked_quantity > 0 AND issue_posted = false`,
+      [orderId],
+    );
+    await transaction.query(
+      `UPDATE outbound.pack_session
+          SET status = 'CLOSED', closed_at = now(), closed_by = $3, updated_at = now(),
+              updated_by = $3, version = version + 1
+        WHERE id = $1 AND version = $2 AND status = 'OPEN'`,
+      [sessionId, expectedVersion, by],
+    );
+    await this.changeStatus(transaction, order, "PACKED", "Packing session closed", by, null);
+    return this.aggregate(transaction, orderId);
   }
 
   async shipOrder(
@@ -913,6 +1310,64 @@ export class PgOutboundRepository implements OutboundRepository {
     return this.aggregatePickWave(transaction, waveRows[0].id);
   }
 
+  private async updatePackingSession(
+    orderId: string,
+    sessionId: string,
+    expectedVersion: number,
+    by: string | null,
+    update: (client: PoolClient) => Promise<void>,
+  ): Promise<OutboundOrderDetails> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<{
+        status: OutboundPackingSession["status"];
+        version: number;
+        order_status: OutboundOrder["status"];
+      }>(
+        `SELECT s.status, s.version, o.status AS order_status
+           FROM outbound.pack_session s
+           JOIN outbound.sales_order o ON o.id = s.order_id
+          WHERE s.id = $1 AND s.order_id = $2
+          FOR UPDATE OF s, o`,
+        [sessionId, orderId],
+      );
+      const session = rows[0];
+      if (!session) throw new NotFoundError("packing session");
+      if (session.version !== expectedVersion)
+        throw new ConflictError(
+          `the packing session was changed by someone else (expected version ${expectedVersion}, found ${session.version})`,
+        );
+      if (session.status !== "OPEN")
+        throw new RuleViolationError("a closed packing session cannot be changed");
+      if (session.order_status !== "PICKED")
+        throw new RuleViolationError("only fully picked orders can be packed");
+      const activeHolds = await client.query(
+        "SELECT 1 FROM outbound.order_hold WHERE order_id = $1 AND released_at IS NULL LIMIT 1",
+        [orderId],
+      );
+      if ((activeHolds.rowCount ?? 0) > 0)
+        throw new RuleViolationError("an order with active holds cannot be packed");
+      await update(client);
+      const { rowCount } = await client.query(
+        `UPDATE outbound.pack_session
+            SET updated_at = now(), updated_by = $3, version = version + 1
+          WHERE id = $1 AND version = $2 AND status = 'OPEN'`,
+        [sessionId, expectedVersion, by],
+      );
+      if (rowCount !== 1)
+        throw new ConflictError("the packing session was changed by someone else");
+      const details = await this.aggregate(client, orderId);
+      await client.query("COMMIT");
+      return details;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      return translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
   private async updateTransaction(
     orderId: string,
     expectedVersion: number,
@@ -1012,14 +1467,68 @@ export class PgOutboundRepository implements OutboundRepository {
          FROM outbound.shipment WHERE order_id = $1`,
       [orderId],
     );
+    const packingSession = await this.aggregatePackingSession(db, orderId);
     return {
       ...toOrder(orderRow),
       lines: lineRows.rows.map(toLine),
       statusHistory: statusRows.rows.map(toStatus),
       holds: holdRows.rows.map(toHold),
       allocations: [],
+      packingSession,
       shipment: shipmentRows.rows[0] ? toShipment(shipmentRows.rows[0]) : null,
     };
+  }
+
+  private async aggregatePackingSession(
+    db: Pick<Pool, "query"> | PoolClient,
+    orderId: string,
+  ): Promise<OutboundPackingSession | null> {
+    const { rows: sessionRows } = await db.query<PackingSessionRow>(
+      `SELECT id, order_id, status, created_at, updated_at, created_by, updated_by,
+              closed_at, closed_by, version
+         FROM outbound.pack_session WHERE order_id = $1`,
+      [orderId],
+    );
+    const sessionRow = sessionRows[0];
+    if (!sessionRow) return null;
+    const { rows: cartonRows } = await db.query<PackCartonRow>(
+      `SELECT id, session_id, carton_type_code, carton_type_name, created_at, created_by
+         FROM outbound.pack_carton WHERE session_id = $1 ORDER BY created_at, id`,
+      [sessionRow.id],
+    );
+    let lines: PackCartonLineRow[] = [];
+    if (cartonRows.length > 0) {
+      const { rows } = await db.query<PackCartonLineRow>(
+        `SELECT pcl.carton_id, pcl.order_line_id, sol.line_no, sol.sku, pcl.base_quantity
+           FROM outbound.pack_carton_line pcl
+           JOIN outbound.sales_order_line sol ON sol.id = pcl.order_line_id
+          WHERE pcl.carton_id = ANY($1::uuid[])
+          ORDER BY sol.line_no`,
+        [cartonRows.map((carton) => carton.id)],
+      );
+      lines = rows;
+    }
+    const linesByCarton = new Map<string, OutboundPackCartonLine[]>();
+    for (const line of lines) {
+      const cartonLines = linesByCarton.get(line.carton_id) ?? [];
+      cartonLines.push({
+        orderLineId: line.order_line_id,
+        lineNo: line.line_no,
+        sku: line.sku,
+        baseQuantity: line.base_quantity,
+      });
+      linesByCarton.set(line.carton_id, cartonLines);
+    }
+    const cartons: OutboundPackCarton[] = cartonRows.map((row) => ({
+      id: row.id,
+      sessionId: row.session_id,
+      cartonTypeCode: row.carton_type_code,
+      cartonTypeName: row.carton_type_name,
+      createdAt: row.created_at,
+      createdBy: row.created_by,
+      lines: linesByCarton.get(row.id) ?? [],
+    }));
+    return toPackingSession(sessionRow, cartons);
   }
 
   private async aggregatePickWave(
@@ -1043,7 +1552,7 @@ export class PgOutboundRepository implements OutboundRepository {
     );
     const taskRows = await db.query<PickTaskRow>(
       `SELECT id, wave_id, order_id, order_number, order_line_id, line_no, reservation_id,
-              sku, location_id, quantity, picked_quantity, status, version
+              sku, location_id, quantity, picked_quantity, status, version, issue_posted
        FROM outbound.pick_task WHERE wave_id = $1
        ORDER BY location_id, sku, order_number, line_no`,
       [waveId],

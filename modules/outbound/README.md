@@ -14,11 +14,14 @@ must not be treated as the final inventory eligibility policy. Reservation write
 changes are separately persisted; failed status changes release newly created reservations, and
 retries can resume from reservations already linked to the order line.
 
-Pick confirmation settles reservations and records ISSUE movements atomically; short picks leave
-only the unpicked remainder backordered. Packing confirmation moves a fully picked order to
-`PACKED` after any active hold is released. Dispatch moves a packed order to `SHIPPED` and stores
-the carrier and tracking number in an immutable shipment record. Carrier API integration is not
-part of this slice.
+Pick confirmation retains the actually picked quantities and releases any unpicked reservation;
+it does not post an ISSUE movement. A short pick leaves only the unpicked remainder backordered.
+Each fully picked order has one packing session containing one or more typed cartons. Closing
+requires carton quantities to match every picked order line and atomically settles reservations,
+posts ISSUE movements, closes the session, and moves the order to `PACKED`. Carton types are
+managed as outbound master data and can be deactivated rather than deleted. Dispatch moves a
+packed order to `SHIPPED` and stores the carrier and tracking number in an immutable shipment
+record. Carrier API integration is not part of this slice.
 
 Layers: `api/` -> `application/` -> `domain/` <- `infrastructure/`. Expose only what's needed
 through `index.ts`. Own schema: `outbound`.

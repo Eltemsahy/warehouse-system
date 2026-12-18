@@ -304,6 +304,84 @@ export class PgStockLedger implements StockLedger {
     }
   }
 
+  async retainReservationForPick(
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      allocatedQuantity: number;
+      pickedQuantity: number;
+      orderLineId: string;
+      createdBy: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation> {
+    const retain = async (client: PoolClient) => {
+      if (
+        !Number.isSafeInteger(input.allocatedQuantity) ||
+        input.allocatedQuantity < 1 ||
+        !Number.isSafeInteger(input.pickedQuantity) ||
+        input.pickedQuantity < 0 ||
+        input.pickedQuantity > input.allocatedQuantity
+      )
+        throw new ReservationConflictError("invalid pick quantity");
+      const { rows } = await client.query<ReservationRow>(
+        `SELECT ${RESERVATION_COLUMNS}
+           FROM inventory.stock_reservations WHERE id = $1 FOR UPDATE`,
+        [input.id],
+      );
+      const row = rows[0];
+      if (!row) throw new ReservationNotFoundError();
+      if (
+        row.status !== "ACTIVE" ||
+        row.released_at !== null ||
+        row.consumed_at !== null ||
+        (row.expires_at !== null && row.expires_at <= new Date()) ||
+        row.warehouse_id !== input.warehouseId ||
+        row.sku !== input.sku ||
+        row.location_id !== input.locationId ||
+        row.quantity !== input.allocatedQuantity ||
+        row.reference_type !== "OUTBOUND_ORDER_LINE" ||
+        row.reference_id !== input.orderLineId
+      )
+        throw new ReservationConflictError("reservation does not match the pick task");
+
+      const { rows: updated } =
+        input.pickedQuantity === 0
+          ? await client.query<ReservationRow>(
+              `UPDATE inventory.stock_reservations
+                SET status = 'RELEASED', released_at = now(), released_by = $2
+              WHERE id = $1
+              RETURNING ${RESERVATION_COLUMNS}`,
+              [input.id, input.createdBy],
+            )
+          : await client.query<ReservationRow>(
+              `UPDATE inventory.stock_reservations SET quantity = $2
+              WHERE id = $1
+              RETURNING ${RESERVATION_COLUMNS}`,
+              [input.id, input.pickedQuantity],
+            );
+      const result = updated[0];
+      if (!result) throw new ReservationNotFoundError();
+      return toReservation(result);
+    };
+
+    if (transaction) return retain(transaction);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const reservation = await retain(client);
+      await client.query("COMMIT");
+      return reservation;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async settleReservation(
     input: {
       id: string;
@@ -406,7 +484,7 @@ export class PgStockLedger implements StockLedger {
         locationId: input.locationId,
         quantityDelta: -input.consumedQuantity,
         type: "ISSUE",
-        reason: "Outbound pick confirmed",
+        reason: "Outbound order packed",
         referenceId: input.pickTaskId,
       });
       await this.appendInTransaction(client, [movement], [stockAdjusted(movement)]);

@@ -283,17 +283,6 @@ export class OrderService {
     });
   }
 
-  async pack(
-    warehouseId: string,
-    number: string,
-    version: number,
-  ): Promise<Result<OutboundOrderDetails, OutboundError>> {
-    const found = await this.get(warehouseId, number);
-    if (!found.ok) return found;
-    if (found.value.status !== "PICKED") return violation("only fully picked orders can be packed");
-    return attempt(() => this.repository.packOrder(found.value.id, version, currentActor()));
-  }
-
   async ship(
     warehouseId: string,
     number: string,
@@ -357,10 +346,13 @@ export class OrderService {
     try {
       for (const line of order.lines) {
         const existing = await stock.activeReservationsForOrderLine(order.warehouseId, line.id);
-        let remaining =
-          line.orderedBaseQty -
-          line.pickedBaseQty -
-          existing.reduce((total, reservation) => total + reservation.quantity, 0);
+        const pickedReservationIds = new Set(
+          await this.repository.pickedReservationIds(order.id, line.id),
+        );
+        const activeReserved = existing
+          .filter((reservation) => !pickedReservationIds.has(reservation.id))
+          .reduce((total, reservation) => total + reservation.quantity, 0);
+        let remaining = line.orderedBaseQty - line.pickedBaseQty - activeReserved;
         if (remaining <= 0) continue;
 
         const locations = (await stock.availabilityForSku(order.warehouseId, line.sku))
@@ -392,10 +384,13 @@ export class OrderService {
             order.warehouseId,
             line.id,
           );
-          return (
-            reservations.reduce((total, reservation) => total + reservation.quantity, 0) >=
-            line.orderedBaseQty - line.pickedBaseQty
+          const pickedReservationIds = new Set(
+            await this.repository.pickedReservationIds(order.id, line.id),
           );
+          const activeReserved = reservations
+            .filter((reservation) => !pickedReservationIds.has(reservation.id))
+            .reduce((total, reservation) => total + reservation.quantity, 0);
+          return activeReserved >= line.orderedBaseQty - line.pickedBaseQty;
         }),
       );
       targetStatus = allocated.every(Boolean) ? "ALLOCATED" : "BACKORDERED";
@@ -457,19 +452,22 @@ export class OrderService {
     const allocations = (
       await Promise.all(
         order.lines.map(async (line) => {
-          const reservations = await stock.activeReservationsForOrderLine(
-            order.warehouseId,
-            line.id,
-          );
-          return reservations.map((reservation) => ({
-            reservationId: reservation.id,
-            lineId: line.id,
-            lineNo: line.lineNo,
-            sku: line.sku,
-            locationId: reservation.locationId,
-            quantity: reservation.quantity,
-            expiresAt: reservation.expiresAt,
-          }));
+          const [reservations, pickedReservationIds] = await Promise.all([
+            stock.activeReservationsForOrderLine(order.warehouseId, line.id),
+            this.repository.pickedReservationIds(order.id, line.id),
+          ]);
+          const picked = new Set(pickedReservationIds);
+          return reservations
+            .filter((reservation) => !picked.has(reservation.id))
+            .map((reservation) => ({
+              reservationId: reservation.id,
+              lineId: line.id,
+              lineNo: line.lineNo,
+              sku: line.sku,
+              locationId: reservation.locationId,
+              quantity: reservation.quantity,
+              expiresAt: reservation.expiresAt,
+            }));
         }),
       )
     ).flat();

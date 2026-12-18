@@ -62,6 +62,43 @@ export interface OutboundShipment {
   shippedBy: string | null;
 }
 
+export interface OutboundCartonType extends Audited {
+  code: string;
+  name: string;
+  isActive: boolean;
+}
+
+export interface OutboundPackCartonLine {
+  orderLineId: string;
+  lineNo: number;
+  sku: string;
+  baseQuantity: number;
+}
+
+export interface OutboundPackCarton {
+  id: string;
+  sessionId: string;
+  cartonTypeCode: string;
+  cartonTypeName: string;
+  createdAt: Date;
+  createdBy: string | null;
+  lines: OutboundPackCartonLine[];
+}
+
+export interface OutboundPackingSession {
+  id: string;
+  orderId: string;
+  status: "OPEN" | "CLOSED";
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+  closedAt: Date | null;
+  closedBy: string | null;
+  version: number;
+  cartons: OutboundPackCarton[];
+}
+
 export interface OrderStatusChange {
   id: string;
   orderId: string;
@@ -124,6 +161,7 @@ export interface PickTask {
   pickedQuantity: number;
   status: "OPEN" | "COMPLETE";
   version: number;
+  issuePosted: boolean;
 }
 
 export interface PickTaskConfirmationContext {
@@ -142,6 +180,7 @@ export type OutboundOrderDetails = OutboundOrder & {
   statusHistory: OrderStatusChange[];
   holds: OrderHold[];
   allocations: OrderAllocation[];
+  packingSession: OutboundPackingSession | null;
   shipment: OutboundShipment | null;
 };
 
@@ -150,3 +189,4 @@ export const CODE_PATTERN = /^[A-Za-z0-9._/-]{1,64}$/;
 export const MAX_LINES = 1000;
 export const MAX_LINE_QTY = 1_000_000;
 export const MAX_BASE_QTY = 2_000_000_000;
+export const MAX_CARTONS = 100;

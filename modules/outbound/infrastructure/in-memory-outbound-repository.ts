@@ -2,15 +2,19 @@ import type {
   OrderFilter,
   OrderPage,
   OutboundRepository,
+  PackingContext,
   PickWaveFilter,
 } from "../application/ports.js";
 import { ConflictError, NotFoundError, RuleViolationError } from "../domain/errors.js";
 import type {
   OrderHold,
   OrderStatusChange,
+  OutboundCartonType,
   OutboundOrder,
   OutboundOrderDetails,
   OutboundOrderLine,
+  OutboundPackCarton,
+  OutboundPackingSession,
   PickTask,
   PickWave,
   PickWaveDetails,
@@ -18,6 +22,7 @@ import type {
   PickTaskConfirmationContext,
   OutboundShipment,
 } from "../domain/model.js";
+import { MAX_CARTONS } from "../domain/model.js";
 import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import { newId } from "../../../shared/kernel/index.js";
 
@@ -29,6 +34,9 @@ export class InMemoryOutboundRepository implements OutboundRepository {
   private readonly history = new Map<string, OrderStatusChange[]>();
   private readonly holds = new Map<string, OrderHold[]>();
   private readonly shipments = new Map<string, OutboundShipment>();
+  private readonly cartonTypes = new Map<string, OutboundCartonType>();
+  private readonly packingSessions = new Map<string, OutboundPackingSession>();
+  private readonly packingSessionByOrder = new Map<string, string>();
   private readonly allocationLocks = new Map<string, Promise<void>>();
   private readonly waves = new Map<string, PickWave>();
   private readonly waveOrders = new Map<string, PickWaveOrder[]>();
@@ -90,6 +98,16 @@ export class InMemoryOutboundRepository implements OutboundRepository {
       (candidate) => candidate.warehouseId === warehouseId && candidate.number === number,
     );
     return order ? this.aggregate(order.id) : null;
+  }
+
+  async pickedReservationIds(orderId: string, orderLineId: string): Promise<string[]> {
+    return [...this.pickTasks.values()]
+      .flat()
+      .filter(
+        (task) =>
+          task.orderId === orderId && task.orderLineId === orderLineId && task.pickedQuantity > 0,
+      )
+      .map((task) => task.reservationId);
   }
 
   async listOrders(filter: OrderFilter): Promise<OrderPage> {
@@ -172,15 +190,227 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     return this.aggregate(orderId);
   }
 
-  async packOrder(
+  async listCartonTypes(): Promise<OutboundCartonType[]> {
+    return [...this.cartonTypes.values()].sort((a, b) => a.code.localeCompare(b.code)).map(copy);
+  }
+
+  async createCartonType(cartonType: OutboundCartonType): Promise<OutboundCartonType> {
+    if (this.cartonTypes.has(cartonType.code))
+      throw new ConflictError("a carton type with this code already exists");
+    this.cartonTypes.set(cartonType.code, copy(cartonType));
+    return copy(cartonType);
+  }
+
+  async updateCartonType(
+    code: string,
+    name: string | undefined,
+    isActive: boolean | undefined,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundCartonType> {
+    const current = this.cartonTypes.get(code);
+    if (!current) throw new NotFoundError("carton type");
+    if (current.version !== expectedVersion)
+      throw new ConflictError(
+        `the carton type was changed by someone else (expected version ${expectedVersion}, found ${current.version})`,
+      );
+    const updated: OutboundCartonType = {
+      ...current,
+      ...(name === undefined ? {} : { name }),
+      ...(isActive === undefined ? {} : { isActive }),
+      updatedAt: new Date(),
+      updatedBy: by,
+      version: current.version + 1,
+    };
+    this.cartonTypes.set(code, updated);
+    return copy(updated);
+  }
+
+  async startPackingSession(
     orderId: string,
     expectedVersion: number,
+    sessionId: string,
     by: string | null,
   ): Promise<OutboundOrderDetails> {
     const order = this.requireVersion(orderId, expectedVersion);
     if (order.status !== "PICKED")
       throw new RuleViolationError("only fully picked orders can be packed");
-    this.recordStatus(order, "PACKED", "Order packed", by, new Date(), null);
+    if (this.hasActiveHolds(orderId))
+      throw new RuleViolationError("an order with active holds cannot be packed");
+    if (this.packingSessionByOrder.has(orderId))
+      throw new ConflictError("a packing session already exists for this order");
+    const now = new Date();
+    const session: OutboundPackingSession = {
+      id: sessionId,
+      orderId,
+      status: "OPEN",
+      createdAt: now,
+      updatedAt: now,
+      createdBy: by,
+      updatedBy: by,
+      closedAt: null,
+      closedBy: null,
+      version: 1,
+      cartons: [],
+    };
+    this.packingSessions.set(sessionId, session);
+    this.packingSessionByOrder.set(orderId, sessionId);
+    return this.aggregate(orderId);
+  }
+
+  async addPackCarton(
+    orderId: string,
+    sessionId: string,
+    expectedVersion: number,
+    carton: OutboundPackCarton,
+  ): Promise<OutboundOrderDetails> {
+    const order = this.orders.get(orderId);
+    if (!order) throw new NotFoundError("order");
+    const session = this.requirePackingSession(orderId, sessionId, expectedVersion);
+    if (session.status !== "OPEN") throw new RuleViolationError("packing session is closed");
+    if (order.status !== "PICKED")
+      throw new RuleViolationError("only fully picked orders can be packed");
+    if (this.hasActiveHolds(orderId))
+      throw new RuleViolationError("an order with active holds cannot be packed");
+    if (session.cartons.length >= MAX_CARTONS)
+      throw new RuleViolationError(`a packing session can have at most ${MAX_CARTONS} cartons`);
+    if (carton.sessionId !== sessionId)
+      throw new RuleViolationError("carton does not belong to this packing session");
+    const cartonType = this.cartonTypes.get(carton.cartonTypeCode);
+    if (!cartonType || !cartonType.isActive)
+      throw new RuleViolationError("carton type does not exist or is inactive");
+    if (carton.lines.length === 0)
+      throw new RuleViolationError("a carton must contain at least one order line");
+
+    const packed = new Map<string, number>();
+    for (const existing of session.cartons)
+      for (const line of existing.lines)
+        packed.set(line.orderLineId, (packed.get(line.orderLineId) ?? 0) + line.baseQuantity);
+    const lineIds = new Set<string>();
+    for (const line of carton.lines) {
+      const orderLine = this.lines
+        .get(orderId)
+        ?.find(
+          (candidate) =>
+            candidate.id === line.orderLineId &&
+            candidate.lineNo === line.lineNo &&
+            candidate.sku === line.sku,
+        );
+      if (!orderLine) throw new RuleViolationError("carton line does not belong to this order");
+      if (lineIds.has(line.orderLineId))
+        throw new RuleViolationError("a carton cannot repeat an order line");
+      lineIds.add(line.orderLineId);
+      const total = (packed.get(line.orderLineId) ?? 0) + line.baseQuantity;
+      if (total > orderLine.pickedBaseQty)
+        throw new RuleViolationError(
+          `carton quantities cannot exceed the picked quantity for order line ${line.lineNo}`,
+        );
+    }
+
+    const updated: OutboundPackingSession = {
+      ...session,
+      updatedAt: new Date(),
+      updatedBy: carton.createdBy,
+      version: session.version + 1,
+      cartons: [...session.cartons, { ...copy(carton), cartonTypeName: cartonType.name }],
+    };
+    this.packingSessions.set(sessionId, updated);
+    return this.aggregate(orderId);
+  }
+
+  async removePackCarton(
+    orderId: string,
+    sessionId: string,
+    cartonId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    const order = this.orders.get(orderId);
+    if (!order) throw new NotFoundError("order");
+    const session = this.requirePackingSession(orderId, sessionId, expectedVersion);
+    if (session.status !== "OPEN") throw new RuleViolationError("packing session is closed");
+    if (order.status !== "PICKED")
+      throw new RuleViolationError("only fully picked orders can be packed");
+    if (this.hasActiveHolds(orderId))
+      throw new RuleViolationError("an order with active holds cannot be packed");
+    if (!session.cartons.some((carton) => carton.id === cartonId))
+      throw new NotFoundError("carton");
+    this.packingSessions.set(sessionId, {
+      ...session,
+      updatedAt: new Date(),
+      updatedBy: by,
+      version: session.version + 1,
+      cartons: session.cartons.filter((carton) => carton.id !== cartonId),
+    });
+    return this.aggregate(orderId);
+  }
+
+  async getPackingContext(
+    warehouseId: string,
+    orderNumber: string,
+    sessionId: string,
+    _transaction: DatabaseTransaction,
+  ): Promise<PackingContext | null> {
+    const order = [...this.orders.values()].find(
+      (candidate) => candidate.warehouseId === warehouseId && candidate.number === orderNumber,
+    );
+    if (!order || this.packingSessionByOrder.get(order.id) !== sessionId) return null;
+    return {
+      order: this.aggregate(order.id),
+      tasks: copy([...this.pickTasks.values()].flat().filter((task) => task.orderId === order.id)),
+    };
+  }
+
+  async closePackingSession(
+    orderId: string,
+    sessionId: string,
+    expectedVersion: number,
+    by: string | null,
+    _transaction: DatabaseTransaction,
+  ): Promise<OutboundOrderDetails> {
+    const order = this.orders.get(orderId);
+    if (!order) throw new NotFoundError("order");
+    const session = this.requirePackingSession(orderId, sessionId, expectedVersion);
+    if (session.status !== "OPEN")
+      throw new RuleViolationError("only an open packing session can be closed");
+    if (order.status !== "PICKED")
+      throw new RuleViolationError("only fully picked orders can be packed");
+    if (this.hasActiveHolds(orderId))
+      throw new RuleViolationError("an order with active holds cannot be packed");
+    if (session.cartons.length === 0)
+      throw new RuleViolationError("a packing session needs at least one carton");
+    const packed = new Map<string, number>();
+    for (const carton of session.cartons) {
+      if (carton.lines.length === 0)
+        throw new RuleViolationError("every carton must contain at least one order line");
+      for (const line of carton.lines)
+        packed.set(line.orderLineId, (packed.get(line.orderLineId) ?? 0) + line.baseQuantity);
+    }
+    for (const line of this.lines.get(orderId) ?? []) {
+      if ((packed.get(line.id) ?? 0) !== line.pickedBaseQty)
+        throw new RuleViolationError("carton quantities must match all picked order quantities");
+    }
+    const now = new Date();
+    this.packingSessions.set(sessionId, {
+      ...session,
+      status: "CLOSED",
+      updatedAt: now,
+      updatedBy: by,
+      closedAt: now,
+      closedBy: by,
+      version: session.version + 1,
+    });
+    for (const [waveId, tasks] of this.pickTasks) {
+      this.pickTasks.set(
+        waveId,
+        tasks.map((task) =>
+          task.orderId === orderId && task.pickedQuantity > 0
+            ? { ...task, issuePosted: true }
+            : task,
+        ),
+      );
+    }
+    this.recordStatus(order, "PACKED", "Packing session closed", by, now, null);
     return this.aggregate(orderId);
   }
 
@@ -215,6 +445,24 @@ export class InMemoryOutboundRepository implements OutboundRepository {
       );
     }
     return order;
+  }
+
+  private requirePackingSession(
+    orderId: string,
+    sessionId: string,
+    expectedVersion: number,
+  ): OutboundPackingSession {
+    const session = this.packingSessions.get(sessionId);
+    if (!session || session.orderId !== orderId) throw new NotFoundError("packing session");
+    if (session.version !== expectedVersion)
+      throw new ConflictError(
+        `the packing session was changed by someone else (expected version ${expectedVersion}, found ${session.version})`,
+      );
+    return session;
+  }
+
+  private hasActiveHolds(orderId: string): boolean {
+    return (this.holds.get(orderId) ?? []).some((hold) => hold.releasedAt === null);
   }
 
   private bump(order: OutboundOrder, by: string | null, at: Date) {
@@ -279,6 +527,9 @@ export class InMemoryOutboundRepository implements OutboundRepository {
       statusHistory: copy(this.history.get(orderId) ?? []),
       holds: copy(this.holds.get(orderId) ?? []),
       allocations: [],
+      packingSession: copy(
+        this.packingSessions.get(this.packingSessionByOrder.get(orderId) ?? "") ?? null,
+      ),
       shipment: copy(this.shipments.get(orderId) ?? null),
     };
   }
