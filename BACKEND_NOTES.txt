@@ -70,10 +70,18 @@ G8 (no auth). G10 (workspaces) is closed: see section 12.
 
 5. NEXT UP
 ----------
-Order: Phase 0 is complete. Next is Phase 1: P1-7 first (the tenancy, quantity and key ADR,
-numbered 0004 because 0003 is the frontend decision), then identity, locations, catalog.
-Before first production data: decide ledger partitioning (X-4). The primary key
-becomes (id, occurred_at); this is hard to change later.
+Owner-confirmed: Phases 0, 1 and 2 are complete. Phase 3 is underway: P3-1 adds outbound order
+intake, address snapshots, line quantities, status history, holds and cancellation. The
+in-memory API tests pass; a PostgreSQL adapter test is added but requires the CI Postgres service
+(`LEDGER_DRIVER=postgres`) and has not run locally in this session. Next is P3-2
+reservations/allocation; P3-3 through P3-8 follow their dependencies.
+
+Phase 4 MVP is P4-1 through P4-6. Carrier and ERP vendors are not yet selected, so keep their
+adapters behind module-owned ports until the owner chooses them. EDI (P4-7) and customs (P4-8)
+are deferred as extended scope.
+
+Before first production data: decide ledger partitioning (X-4). The primary key becomes
+(id, occurred_at); this is hard to change later.
 
 6. LOCAL DEV
 ------------

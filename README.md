@@ -38,8 +38,9 @@ What exists today:
 
 What does not exist yet:
 
-- **Authentication and authorisation.** Every route is open, so do not expose the API publicly yet.
-- **The other modules.** `identity`, `inbound`, `outbound` and `shipping` are empty scaffolds, as is `integrations/`.
+- **Outbound fulfilment.** Sales-order intake, holds and cancellation are implemented; reservations,
+  allocation, waves, picking and packing remain.
+- **Shipping and external integrations.** `shipping` and `integrations/` are still scaffolds.
 - **A finished frontend.** `apps/web-admin` is in early development. It is linted and built by its own CI job, but it is not covered by the root Prettier setup. `apps/mobile-scanner` is a placeholder.
 
 For the build status against the implementation plan, and the design decisions behind it, see `BACKEND_NOTES.txt`.
@@ -408,8 +409,10 @@ apps/
 modules/           one folder per domain module
   inventory/       implemented
   locations/       implemented (warehouses, zones, locations)
-  catalog/         implemented (items, units, barcodes, categories); suppliers and customers next
-  identity/ inbound/ outbound/ shipping/   empty scaffolds
+  catalog/         implemented (items, units, barcodes, suppliers, customers and addresses)
+  identity/ inbound/ implemented
+  outbound/        order intake, holds and cancellation
+  shipping/        scaffold
 shared/
   kernel/          Result, ids, DomainEvent
   events/          in-process event bus, transactional outbox and relay

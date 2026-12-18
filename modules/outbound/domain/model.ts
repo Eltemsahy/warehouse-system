@@ -1,0 +1,85 @@
+export interface Audited {
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+  version: number;
+}
+
+export const ORDER_STATUSES = [
+  "OPEN",
+  "ON_HOLD",
+  "ALLOCATED",
+  "BACKORDERED",
+  "PICKING",
+  "PICKED",
+  "PACKED",
+  "SHIPPED",
+  "CANCELLED",
+] as const;
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+
+export interface OrderAddress {
+  lines: string[];
+  city: string;
+  region: string | null;
+  postal: string | null;
+  country: string;
+}
+
+export interface OutboundOrder extends Audited {
+  id: string;
+  warehouseId: string;
+  number: string;
+  customerCode: string;
+  externalRef: string | null;
+  status: OrderStatus;
+  statusBeforeHold: OrderStatus | null;
+  shipTo: OrderAddress;
+  billTo: OrderAddress | null;
+  requiredShipDate: string | null;
+}
+
+export interface OutboundOrderLine {
+  id: string;
+  orderId: string;
+  lineNo: number;
+  sku: string;
+  uom: string;
+  orderedQty: number;
+  orderedBaseQty: number;
+  createdAt: Date;
+  createdBy: string | null;
+}
+
+export interface OrderStatusChange {
+  id: string;
+  orderId: string;
+  fromStatus: OrderStatus | null;
+  toStatus: OrderStatus;
+  reason: string | null;
+  changedAt: Date;
+  changedBy: string | null;
+}
+
+export interface OrderHold {
+  id: string;
+  orderId: string;
+  reason: string;
+  createdAt: Date;
+  createdBy: string | null;
+  releasedAt: Date | null;
+  releasedBy: string | null;
+}
+
+export type OutboundOrderDetails = OutboundOrder & {
+  lines: OutboundOrderLine[];
+  statusHistory: OrderStatusChange[];
+  holds: OrderHold[];
+};
+
+export const ORDER_NUMBER_PATTERN = /^OB-[0-9]{8,}$/;
+export const CODE_PATTERN = /^[A-Za-z0-9._/-]{1,64}$/;
+export const MAX_LINES = 1000;
+export const MAX_LINE_QTY = 1_000_000;
+export const MAX_BASE_QTY = 2_000_000_000;

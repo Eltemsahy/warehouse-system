@@ -1,0 +1,198 @@
+import { Router, type Response } from "express";
+import { z } from "zod";
+import type { Result } from "../../../shared/kernel/index.js";
+import type { OrderService } from "../application/order-service.js";
+import { ConflictError, NotFoundError, type OutboundError } from "../domain/errors.js";
+import {
+  ORDER_NUMBER_PATTERN,
+  ORDER_STATUSES,
+  type OutboundOrder,
+  type OutboundOrderDetails,
+} from "../domain/model.js";
+
+const warehouseId = z.string().uuid();
+const number = z
+  .string()
+  .regex(ORDER_NUMBER_PATTERN, "must be an order number such as OB-00000001");
+const params = z.object({ warehouseId, number });
+const lineInput = z
+  .object({
+    sku: z.string().regex(/^[A-Za-z0-9._/-]{1,64}$/),
+    uom: z
+      .string()
+      .regex(/^[A-Za-z0-9._/-]{1,64}$/)
+      .optional(),
+    orderedQty: z.number().int().min(1).max(1_000_000),
+  })
+  .strict();
+const addressInput = z
+  .object({
+    lines: z.array(z.string().min(1).max(100)).min(1).max(4),
+    city: z.string().min(1).max(100),
+    region: z.string().min(1).max(100).nullable(),
+    postal: z.string().min(1).max(20).nullable(),
+    country: z.string().regex(/^[A-Z]{2}$/),
+  })
+  .strict();
+const createOrder = z
+  .object({
+    customerCode: z.string().regex(/^[A-Za-z0-9._/-]{1,64}$/),
+    externalRef: z.string().min(1).max(100).nullable().optional(),
+    requiredShipDate: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .nullable()
+      .optional(),
+    shipTo: addressInput,
+    billTo: addressInput.nullable().optional(),
+    lines: z.array(lineInput).min(1).max(1000),
+  })
+  .strict();
+const version = z.number().int().min(1);
+const holdInput = z.object({ version, reason: z.string().min(1).max(200) }).strict();
+const cancelInput = z.object({ version }).strict();
+const listQuery = z
+  .object({
+    status: z.enum(ORDER_STATUSES).optional(),
+    customerCode: z
+      .string()
+      .regex(/^[A-Za-z0-9._/-]{1,64}$/)
+      .optional(),
+    after: number.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
+const holdParams = params.extend({ holdId: z.string().uuid() });
+
+function statusOf(error: OutboundError): number {
+  if (error instanceof NotFoundError) return 404;
+  if (error instanceof ConflictError) return 409;
+  return 422;
+}
+
+function send<T>(
+  res: Response,
+  result: Result<T, OutboundError>,
+  status: number,
+  present: (value: T) => unknown,
+) {
+  if (result.ok) return res.status(status).json(present(result.value));
+  return res.status(statusOf(result.error)).json({ error: result.error.message });
+}
+
+const presentHeader = (order: OutboundOrder) => ({
+  number: order.number,
+  customerCode: order.customerCode,
+  externalRef: order.externalRef,
+  status: order.status,
+  shipTo: order.shipTo,
+  billTo: order.billTo,
+  requiredShipDate: order.requiredShipDate,
+  createdAt: order.createdAt,
+  updatedAt: order.updatedAt,
+  version: order.version,
+});
+
+const presentOrder = (order: OutboundOrderDetails) => ({
+  ...presentHeader(order),
+  lines: order.lines.map((line) => ({
+    lineNo: line.lineNo,
+    sku: line.sku,
+    uom: line.uom,
+    orderedQty: line.orderedQty,
+    orderedBaseQty: line.orderedBaseQty,
+  })),
+  statusHistory: order.statusHistory,
+  holds: order.holds,
+});
+
+export function outboundRoutes(orders: OrderService) {
+  const router = Router();
+
+  router.post("/warehouses/:warehouseId/orders", async (req, res) => {
+    const path = z.object({ warehouseId }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = createOrder.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await orders.create(path.data.warehouseId.toLowerCase(), body.data),
+      201,
+      presentOrder,
+    );
+  });
+
+  router.get("/warehouses/:warehouseId/orders", async (req, res) => {
+    const path = z.object({ warehouseId }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const query = listQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json(query.error.flatten());
+    const page = await orders.list({
+      warehouseId: path.data.warehouseId.toLowerCase(),
+      ...query.data,
+    });
+    return res.json({ items: page.items.map(presentHeader), nextAfter: page.nextAfter });
+  });
+
+  router.get("/warehouses/:warehouseId/orders/:number", async (req, res) => {
+    const path = params.safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    return send(
+      res,
+      await orders.get(path.data.warehouseId.toLowerCase(), path.data.number),
+      200,
+      presentOrder,
+    );
+  });
+
+  router.post("/warehouses/:warehouseId/orders/:number/holds", async (req, res) => {
+    const path = z.object({ warehouseId, number }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = holdInput.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await orders.hold(
+        path.data.warehouseId.toLowerCase(),
+        path.data.number,
+        body.data.version,
+        body.data.reason,
+      ),
+      200,
+      presentOrder,
+    );
+  });
+
+  router.delete("/warehouses/:warehouseId/orders/:number/holds/:holdId", async (req, res) => {
+    const path = holdParams.safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = cancelInput.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await orders.releaseHold(
+        path.data.warehouseId.toLowerCase(),
+        path.data.number,
+        path.data.holdId,
+        body.data.version,
+      ),
+      200,
+      presentOrder,
+    );
+  });
+
+  router.post("/warehouses/:warehouseId/orders/:number/cancel", async (req, res) => {
+    const path = z.object({ warehouseId, number }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = cancelInput.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await orders.cancel(path.data.warehouseId.toLowerCase(), path.data.number, body.data.version),
+      200,
+      presentOrder,
+    );
+  });
+
+  return router;
+}

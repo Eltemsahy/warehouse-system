@@ -114,6 +114,20 @@ export const inboundRules: Rule[] = [
   write("POST", "/inbound/warehouses/:warehouseId/asns/:asnNumber/cancel", "inbound.manage", I),
 ];
 
+export const outboundRules: Rule[] = [
+  write("POST", "/outbound/warehouses/:warehouseId/orders", "outbound.manage", I),
+  get("/outbound/warehouses/:warehouseId/orders", "outbound.read", I),
+  get("/outbound/warehouses/:warehouseId/orders/:number", "outbound.read", I),
+  write("POST", "/outbound/warehouses/:warehouseId/orders/:number/holds", "outbound.manage", I),
+  write(
+    "DELETE",
+    "/outbound/warehouses/:warehouseId/orders/:number/holds/:holdId",
+    "outbound.manage",
+    I,
+  ),
+  write("POST", "/outbound/warehouses/:warehouseId/orders/:number/cancel", "outbound.manage", I),
+];
+
 export const identityRules: Rule[] = [
   { method: "POST", path: "/identity/login", access: "public" },
   // The caller's own session, profile and password: any signed-in user.
@@ -148,6 +162,7 @@ export const accessRules: Rule[] = [
   ...locationsRules,
   ...catalogRules,
   ...inboundRules,
+  ...outboundRules,
   ...identityRules,
   ...auditRules,
 ];

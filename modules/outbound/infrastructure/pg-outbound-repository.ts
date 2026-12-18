@@ -1,0 +1,433 @@
+import type { Pool, PoolClient } from "pg";
+import { newId } from "../../../shared/kernel/index.js";
+import type { OrderFilter, OrderPage, OutboundRepository } from "../application/ports.js";
+import { ConflictError, NotFoundError, RuleViolationError } from "../domain/errors.js";
+import type {
+  OrderHold,
+  OrderStatusChange,
+  OutboundOrder,
+  OutboundOrderDetails,
+  OutboundOrderLine,
+} from "../domain/model.js";
+
+interface OrderRow {
+  id: string;
+  warehouse_id: string;
+  number: string;
+  customer_code: string;
+  external_ref: string | null;
+  status: OutboundOrder["status"];
+  status_before_hold: OutboundOrder["statusBeforeHold"];
+  ship_to: OutboundOrder["shipTo"];
+  bill_to: OutboundOrder["billTo"];
+  required_ship_date: string | null;
+  created_at: Date;
+  updated_at: Date;
+  created_by: string | null;
+  updated_by: string | null;
+  version: number;
+}
+
+interface LineRow {
+  id: string;
+  order_id: string;
+  line_no: number;
+  sku: string;
+  uom: string;
+  ordered_qty: number;
+  ordered_base_qty: number;
+  created_at: Date;
+  created_by: string | null;
+}
+
+interface StatusRow {
+  id: string;
+  order_id: string;
+  from_status: OrderStatusChange["fromStatus"];
+  to_status: OrderStatusChange["toStatus"];
+  reason: string | null;
+  changed_at: Date;
+  changed_by: string | null;
+}
+
+interface HoldRow {
+  id: string;
+  order_id: string;
+  reason: string;
+  created_at: Date;
+  created_by: string | null;
+  released_at: Date | null;
+  released_by: string | null;
+}
+
+const ORDER_COLUMNS = `id, warehouse_id, number, customer_code, external_ref, status,
+  status_before_hold, ship_to, bill_to, required_ship_date::text AS required_ship_date,
+  created_at, updated_at, created_by, updated_by, version`;
+
+const toOrder = (row: OrderRow): OutboundOrder => ({
+  id: row.id,
+  warehouseId: row.warehouse_id,
+  number: row.number,
+  customerCode: row.customer_code,
+  externalRef: row.external_ref,
+  status: row.status,
+  statusBeforeHold: row.status_before_hold,
+  shipTo: row.ship_to,
+  billTo: row.bill_to,
+  requiredShipDate: row.required_ship_date,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  createdBy: row.created_by,
+  updatedBy: row.updated_by,
+  version: row.version,
+});
+
+const toLine = (row: LineRow): OutboundOrderLine => ({
+  id: row.id,
+  orderId: row.order_id,
+  lineNo: row.line_no,
+  sku: row.sku,
+  uom: row.uom,
+  orderedQty: row.ordered_qty,
+  orderedBaseQty: row.ordered_base_qty,
+  createdAt: row.created_at,
+  createdBy: row.created_by,
+});
+
+const toStatus = (row: StatusRow): OrderStatusChange => ({
+  id: row.id,
+  orderId: row.order_id,
+  fromStatus: row.from_status,
+  toStatus: row.to_status,
+  reason: row.reason,
+  changedAt: row.changed_at,
+  changedBy: row.changed_by,
+});
+
+const toHold = (row: HoldRow): OrderHold => ({
+  id: row.id,
+  orderId: row.order_id,
+  reason: row.reason,
+  createdAt: row.created_at,
+  createdBy: row.created_by,
+  releasedAt: row.released_at,
+  releasedBy: row.released_by,
+});
+
+const first = <T>(rows: T[]): T => {
+  const row = rows[0];
+  if (!row) throw new Error("expected the statement to return a row");
+  return row;
+};
+
+class StaleVersion extends Error {}
+
+function translate(error: unknown): never {
+  const pgError = error as { code?: string };
+  if (pgError.code === "23505")
+    throw new ConflictError("an active order with this external reference already exists");
+  if (pgError.code === "23503") throw new RuleViolationError("a referenced row does not exist");
+  if (pgError.code === "23514") throw new RuleViolationError("a value is out of range");
+  throw error;
+}
+
+export class PgOutboundRepository implements OutboundRepository {
+  constructor(private readonly pool: Pool) {}
+
+  async nextOrderNumber(): Promise<string> {
+    const { rows } = await this.pool.query<{ number: string }>(
+      "SELECT 'OB-' || lpad(nextval('outbound.order_number_seq')::text, 8, '0') AS number",
+    );
+    return first(rows).number;
+  }
+
+  async insertOrder(
+    order: OutboundOrder,
+    lines: OutboundOrderLine[],
+  ): Promise<OutboundOrderDetails> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO outbound.sales_order
+         (id, warehouse_id, number, customer_code, external_ref, status, ship_to, bill_to,
+          required_ship_date, created_at, updated_at, created_by, updated_by, version,
+          status_before_hold)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULL)`,
+        [
+          order.id,
+          order.warehouseId,
+          order.number,
+          order.customerCode,
+          order.externalRef,
+          order.status,
+          JSON.stringify(order.shipTo),
+          order.billTo === null ? null : JSON.stringify(order.billTo),
+          order.requiredShipDate,
+          order.createdAt,
+          order.updatedAt,
+          order.createdBy,
+          order.updatedBy,
+          order.version,
+        ],
+      );
+      for (const line of lines) {
+        await client.query(
+          `INSERT INTO outbound.sales_order_line
+           (id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [
+            line.id,
+            line.orderId,
+            line.lineNo,
+            line.sku,
+            line.uom,
+            line.orderedQty,
+            line.orderedBaseQty,
+            line.createdAt,
+            line.createdBy,
+          ],
+        );
+      }
+      await client.query(
+        `INSERT INTO outbound.order_status_history
+         (id, order_id, from_status, to_status, reason, changed_at, changed_by)
+         VALUES ($1, $2, NULL, 'OPEN', 'Order created', $3, $4)`,
+        [newId(), order.id, order.createdAt, order.createdBy],
+      );
+      const details = await this.aggregate(client, order.id);
+      await client.query("COMMIT");
+      return details;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      return translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async getOrder(warehouseId: string, number: string): Promise<OutboundOrderDetails | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const { rows } = await client.query<OrderRow>(
+        `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order WHERE warehouse_id = $1 AND number = $2`,
+        [warehouseId, number],
+      );
+      if (!rows[0]) {
+        await client.query("COMMIT");
+        return null;
+      }
+      const details = await this.aggregate(client, rows[0].id);
+      await client.query("COMMIT");
+      return details;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listOrders(filter: OrderFilter): Promise<OrderPage> {
+    const { rows } = await this.pool.query<OrderRow>(
+      `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order
+       WHERE warehouse_id = $1
+         AND ($2::text IS NULL OR status = $2)
+         AND ($3::text IS NULL OR customer_code = $3)
+         AND ($4::text IS NULL OR number > $4)
+       ORDER BY number LIMIT $5`,
+      [
+        filter.warehouseId,
+        filter.status ?? null,
+        filter.customerCode ?? null,
+        filter.after ?? null,
+        filter.limit + 1,
+      ],
+    );
+    const hasMore = rows.length > filter.limit;
+    const pageRows = hasMore ? rows.slice(0, filter.limit) : rows;
+    return {
+      items: pageRows.map(toOrder),
+      nextAfter: hasMore ? (pageRows[pageRows.length - 1]?.number ?? null) : null,
+    };
+  }
+
+  async addHold(
+    orderId: string,
+    hold: OrderHold,
+    expectedVersion: number,
+  ): Promise<OutboundOrderDetails> {
+    return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
+      if (["CANCELLED", "SHIPPED"].includes(order.status))
+        throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be put on hold`);
+      await client.query(
+        `INSERT INTO outbound.order_hold (id, order_id, reason, created_at, created_by)
+         VALUES ($1,$2,$3,$4,$5)`,
+        [hold.id, orderId, hold.reason, hold.createdAt, hold.createdBy],
+      );
+      if (order.status === "ON_HOLD") {
+        await this.bump(client, order, hold.createdBy);
+      } else {
+        await this.changeStatus(
+          client,
+          order,
+          "ON_HOLD",
+          hold.reason,
+          hold.createdBy,
+          order.status,
+        );
+      }
+    });
+  }
+
+  async releaseHold(
+    orderId: string,
+    holdId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
+      const result = await client.query(
+        `UPDATE outbound.order_hold SET released_at = now(), released_by = $3
+         WHERE order_id = $1 AND id = $2 AND released_at IS NULL`,
+        [orderId, holdId, by],
+      );
+      if (result.rowCount !== 1) throw new NotFoundError("active hold");
+      const active = await client.query(
+        "SELECT 1 FROM outbound.order_hold WHERE order_id = $1 AND released_at IS NULL LIMIT 1",
+        [orderId],
+      );
+      if (active.rowCount === 0 && order.status === "ON_HOLD")
+        await this.changeStatus(
+          client,
+          order,
+          order.statusBeforeHold ?? "OPEN",
+          "All holds released",
+          by,
+          null,
+        );
+      else await this.bump(client, order, by);
+    });
+  }
+
+  async cancelOrder(
+    orderId: string,
+    expectedVersion: number,
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
+      if (!["OPEN", "ON_HOLD"].includes(order.status))
+        throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be cancelled`);
+      await client.query(
+        `UPDATE outbound.order_hold SET released_at = now(), released_by = $2
+         WHERE order_id = $1 AND released_at IS NULL`,
+        [orderId, by],
+      );
+      await this.changeStatus(client, order, "CANCELLED", "Order cancelled", by, null);
+    });
+  }
+
+  private async updateTransaction(
+    orderId: string,
+    expectedVersion: number,
+    update: (client: PoolClient, order: OutboundOrder) => Promise<void>,
+  ): Promise<OutboundOrderDetails> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<OrderRow>(
+        `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order WHERE id = $1 FOR UPDATE`,
+        [orderId],
+      );
+      const row = rows[0];
+      if (!row) throw new NotFoundError("order");
+      const order = toOrder(row);
+      if (order.version !== expectedVersion) throw new StaleVersion();
+      await update(client, order);
+      const details = await this.aggregate(client, orderId);
+      await client.query("COMMIT");
+      return details;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if (error instanceof StaleVersion) {
+        const { rows } = await this.pool.query<{ version: number }>(
+          "SELECT version FROM outbound.sales_order WHERE id = $1",
+          [orderId],
+        );
+        if (!rows[0]) throw new NotFoundError("order");
+        throw new ConflictError(
+          `the order was changed by someone else (expected version ${expectedVersion}, found ${rows[0].version})`,
+        );
+      }
+      return translate(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  private async bump(client: PoolClient, order: OutboundOrder, by: string | null) {
+    await client.query(
+      `UPDATE outbound.sales_order
+       SET updated_at = now(), updated_by = $2, version = version + 1 WHERE id = $1`,
+      [order.id, by],
+    );
+  }
+
+  private async changeStatus(
+    client: PoolClient,
+    order: OutboundOrder,
+    toStatus: OutboundOrder["status"],
+    reason: string,
+    by: string | null,
+    statusBeforeHold: OutboundOrder["statusBeforeHold"] = order.statusBeforeHold,
+  ) {
+    await client.query(
+      `UPDATE outbound.sales_order
+       SET status = $2, status_before_hold = $3, updated_at = now(), updated_by = $4,
+       version = version + 1 WHERE id = $1`,
+      [order.id, toStatus, statusBeforeHold, by],
+    );
+    await client.query(
+      `INSERT INTO outbound.order_status_history
+       (id, order_id, from_status, to_status, reason, changed_at, changed_by)
+       VALUES ($1, $2, $3, $4, $5, now(), $6)`,
+      [newId(), order.id, order.status, toStatus, reason, by],
+    );
+  }
+
+  private async aggregate(
+    db: Pick<Pool, "query"> | PoolClient,
+    orderId: string,
+  ): Promise<OutboundOrderDetails> {
+    const { rows: orderRows } = await db.query<OrderRow>(
+      `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order WHERE id = $1`,
+      [orderId],
+    );
+    const orderRow = orderRows[0];
+    if (!orderRow) throw new NotFoundError("order");
+    const [lineRows, statusRows, holdRows] = await Promise.all([
+      db.query<LineRow>(
+        `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by
+         FROM outbound.sales_order_line WHERE order_id = $1 ORDER BY line_no`,
+        [orderId],
+      ),
+      db.query<StatusRow>(
+        `SELECT id, order_id, from_status, to_status, reason, changed_at, changed_by
+         FROM outbound.order_status_history WHERE order_id = $1 ORDER BY sequence_no`,
+        [orderId],
+      ),
+      db.query<HoldRow>(
+        `SELECT id, order_id, reason, created_at, created_by, released_at, released_by
+         FROM outbound.order_hold WHERE order_id = $1 ORDER BY created_at, id`,
+        [orderId],
+      ),
+    ]);
+    return {
+      ...toOrder(orderRow),
+      lines: lineRows.rows.map(toLine),
+      statusHistory: statusRows.rows.map(toStatus),
+      holds: holdRows.rows.map(toHold),
+    };
+  }
+}

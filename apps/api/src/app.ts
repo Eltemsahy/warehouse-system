@@ -32,6 +32,11 @@ import {
   PgInboundRepository,
 } from "../../../modules/inbound/index.js";
 import {
+  createOutboundModule,
+  InMemoryOutboundRepository,
+  PgOutboundRepository,
+} from "../../../modules/outbound/index.js";
+import {
   ADMIN_ROLE,
   createIdentityModule,
   InMemoryIdentityRepository,
@@ -74,6 +79,7 @@ function createPersistence() {
       sessionRepository: new PgSessionRepository(pool),
       auditTrail: new PgAuditTrail(pool),
       inboundRepository: new PgInboundRepository(pool),
+      outboundRepository: new PgOutboundRepository(pool),
       readiness,
     };
   }
@@ -90,6 +96,7 @@ function createPersistence() {
     sessionRepository: new InMemorySessionRepository(),
     auditTrail: new InMemoryAuditTrail(),
     inboundRepository: new InMemoryInboundRepository(),
+    outboundRepository: new InMemoryOutboundRepository(),
     readiness,
   };
 }
@@ -117,6 +124,7 @@ export function buildApp() {
     sessionRepository,
     auditTrail,
     inboundRepository,
+    outboundRepository,
     readiness,
   } = createPersistence();
 
@@ -137,6 +145,23 @@ export function buildApp() {
   const inbound = createInboundModule({
     repository: inboundRepository,
     masterData: new MasterDataDirectory(locations, catalog, catalog),
+  });
+  const outbound = createOutboundModule({
+    repository: outboundRepository,
+    masterData: {
+      warehouse: async (id) => {
+        const warehouse = await locations.getWarehouse(id);
+        return warehouse ? { isActive: warehouse.isActive } : null;
+      },
+      customer: async (code) => {
+        const customer = await catalog.getCustomer(code);
+        return customer ? { isActive: customer.isActive } : null;
+      },
+      item: async (sku) => {
+        const [item, units] = await Promise.all([catalog.getItem(sku), catalog.getItemUnits(sku)]);
+        return item && units ? { isActive: item.isActive, baseUom: item.baseUom, units } : null;
+      },
+    },
   });
 
   // Nothing below this line is reachable without passing the rules in access-rules.ts: a valid
@@ -178,6 +203,7 @@ export function buildApp() {
   app.use("/locations", locations.router);
   app.use("/catalog", catalog.router);
   app.use("/inbound", inbound.router);
+  app.use("/outbound", outbound.router);
   app.use("/identity", identity.router);
   app.use("/audit", auditRoutes(auditTrail));
 

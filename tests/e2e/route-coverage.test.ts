@@ -7,6 +7,7 @@ import { InMemoryOutbox } from "../../shared/events/index.js";
 import { createCatalogModule, InMemoryCatalogRepository } from "../../modules/catalog/index.js";
 import { createIdentityModule } from "../../modules/identity/index.js";
 import { createInboundModule } from "../../modules/inbound/index.js";
+import { createOutboundModule } from "../../modules/outbound/index.js";
 import {
   createInventoryModule,
   InMemoryLedger,
@@ -60,12 +61,20 @@ const inbound = createInboundModule({
     item: async () => null,
   },
 });
+const outbound = createOutboundModule({
+  masterData: {
+    warehouse: async () => null,
+    customer: async () => null,
+    item: async () => null,
+  },
+});
 
 const routes: Route[] = [
   ...routesOf(inventory.router, "/inventory"),
   ...routesOf(locations.router, "/locations"),
   ...routesOf(catalog.router, "/catalog"),
   ...routesOf(inbound.router, "/inbound"),
+  ...routesOf(outbound.router, "/outbound"),
   ...routesOf(identity.router, "/identity"),
   ...routesOf(auditRoutes(new InMemoryAuditTrail()), "/audit"),
 ];
