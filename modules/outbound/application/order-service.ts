@@ -169,6 +169,7 @@ export class OrderService {
         uom,
         orderedQty: line.orderedQty,
         orderedBaseQty: baseQty,
+        pickedBaseQty: 0,
         createdAt: new Date(),
         createdBy: currentActor(),
       });
@@ -261,6 +262,10 @@ export class OrderService {
     return this.repository.withAllocationLock(found.value.id, async () => {
       const current = await this.get(warehouseId, number);
       if (!current.ok) return current;
+      if (current.value.lines.some((line) => line.pickedBaseQty > 0))
+        return violation(
+          "an order with confirmed picks cannot be cancelled until stock is returned",
+        );
       if (
         !["OPEN", "ON_HOLD", "ALLOCATED", "BACKORDERED", "CANCELLED"].includes(current.value.status)
       )
@@ -316,6 +321,7 @@ export class OrderService {
         const existing = await stock.activeReservationsForOrderLine(order.warehouseId, line.id);
         let remaining =
           line.orderedBaseQty -
+          line.pickedBaseQty -
           existing.reduce((total, reservation) => total + reservation.quantity, 0);
         if (remaining <= 0) continue;
 
@@ -350,7 +356,7 @@ export class OrderService {
           );
           return (
             reservations.reduce((total, reservation) => total + reservation.quantity, 0) >=
-            line.orderedBaseQty
+            line.orderedBaseQty - line.pickedBaseQty
           );
         }),
       );

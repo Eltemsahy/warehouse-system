@@ -7,7 +7,9 @@ import type {
   PickTask,
   PickWave,
   PickWaveDetails,
+  PickTaskConfirmationContext,
 } from "../domain/model.js";
+import type { DatabaseTransaction } from "../../../shared/database/index.js";
 
 export interface OrderFilter {
   warehouseId: string;
@@ -69,8 +71,25 @@ export interface OutboundRepository {
     orders: PickWaveOrderVersion[],
     tasks: PickTask[],
   ): Promise<PickWaveDetails>;
-  getPickWave(warehouseId: string, number: string): Promise<PickWaveDetails | null>;
+  getPickWave(
+    warehouseId: string,
+    number: string,
+    transaction?: DatabaseTransaction,
+  ): Promise<PickWaveDetails | null>;
   listPickWaves(filter: PickWaveFilter): Promise<PickWavePage>;
+  getPickTaskForConfirmation(
+    warehouseId: string,
+    waveNumber: string,
+    taskId: string,
+    transaction: DatabaseTransaction,
+  ): Promise<PickTaskConfirmationContext | null>;
+  confirmPickTask(
+    taskId: string,
+    expectedVersion: number,
+    pickedQuantity: number,
+    by: string | null,
+    transaction: DatabaseTransaction,
+  ): Promise<PickWaveDetails>;
 }
 
 export interface OutboundStockLocation {
@@ -101,7 +120,29 @@ export interface OutboundStock {
     createdBy: string | null;
   }): Promise<OutboundStockReservation | null>;
   release(reservationId: string, by: string | null): Promise<void>;
+  settleReservation(
+    input: {
+      reservationId: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      quantity: number;
+      orderLineId: string;
+      consumedQuantity: number;
+      pickTaskId: string;
+      createdBy: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<boolean>;
 }
+
+export type CompleteOutboundIdempotency = (
+  key: string,
+  userId: string,
+  status: number,
+  body: unknown,
+  transaction: DatabaseTransaction,
+) => Promise<void>;
 
 export interface ItemUnit {
   uom: string;

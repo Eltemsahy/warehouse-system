@@ -48,6 +48,7 @@ export interface OutboundOrderLine {
   uom: string;
   orderedQty: number;
   orderedBaseQty: number;
+  pickedBaseQty: number;
   createdAt: Date;
   createdBy: string | null;
 }
@@ -88,7 +89,7 @@ export interface PickWave {
   id: string;
   number: string;
   warehouseId: string;
-  status: "RELEASED";
+  status: "RELEASED" | "COMPLETED";
   createdAt: Date;
   createdBy: string | null;
 }
@@ -113,6 +114,13 @@ export interface PickTask {
   quantity: number;
   pickedQuantity: number;
   status: "OPEN" | "COMPLETE";
+  version: number;
+}
+
+export interface PickTaskConfirmationContext {
+  wave: PickWave;
+  task: PickTask;
+  order: OutboundOrderDetails;
 }
 
 export interface PickWaveDetails extends PickWave {

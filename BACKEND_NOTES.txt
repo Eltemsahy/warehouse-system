@@ -78,10 +78,12 @@ lot/serial or quality-status eligibility.
 Phase 3: P3-1 adds outbound order intake, address snapshots, line quantities, status history, holds
 and cancellation. P3-2 now adds location-based reservations, partial allocation/backorders, retry
 after replenishment, and reservation release on cancellation. P3-3 releases fully allocated orders
-into pick waves, persists location-sorted pick tasks, and moves orders to PICKING. Pick confirmation
-and packing remain. Allocation visits locations in code order and is not yet filtered by lot/serial
-or quality status. In-memory API and repository contracts pass; PostgreSQL-backed contracts require
-CI (`LEDGER_DRIVER=postgres`) and have not run locally.
+into pick waves, persists location-sorted pick tasks, and moves orders to PICKING. P3-4 confirms
+picked quantities in a shared transaction with reservation settlement, ISSUE movements, order/task/
+wave updates, and pick-request idempotency completion. Short picks release the unused reservation
+and leave only the unpicked remainder backordered for reallocation; cancellation is blocked after
+any confirmed pick until stock can be returned. Packing remains. Allocation visits locations in code
+order and is not yet filtered by lot/serial or quality status.
 
 Phase 4 MVP is P4-1 through P4-6. Carrier and ERP vendors are not yet selected, so keep their
 adapters behind module-owned ports until the owner chooses them. EDI (P4-7) and customs (P4-8)
@@ -139,14 +141,14 @@ Before first production data: decide ledger partitioning (X-4). The primary key 
 - If the idempotency store itself fails, the request fails (500) and nothing runs.
 - JSON APIs only: a replay is the stored status plus JSON body.
 - Known limits:
-  * The record is written after the business transaction commits, not inside it. If the
-    process dies exactly between the two, the key stays "in progress" and retries get 409
-    until it expires (24 h) instead of risking a duplicate movement. To unstick one after
-    checking the ledger by hand:
+  * For mutations other than pick confirmation, the record is written after the business
+    transaction commits, not inside it. If the process dies exactly between the two, the key
+    stays "in progress" and retries get 409 until it expires (24 h) instead of risking a
+    duplicate movement. To unstick one after checking the ledger by hand:
       DELETE FROM platform.idempotency_key WHERE key = '<key>' AND response_status IS NULL;
     A 500 after an ambiguous COMMIT (connection lost) can still allow one duplicate.
-    Full exactly-once needs the idempotency row written inside the ledger transaction
-    (unit of work); revisit before the scanner goes live (P3-4).
+    Pick confirmation writes its idempotency response inside the shared transaction, but
+    the general mutation middleware still has this commit/response gap.
   * G12 (NEW, not in the TRD gap list): Express 4 does not catch errors thrown in async
     route handlers. A database error inside a route becomes an unhandled rejection and
     terminates the process (Node 15+), which also strands that request's key as in-progress.

@@ -1,5 +1,6 @@
 import { Router, type Response } from "express";
 import { z } from "zod";
+import { currentActor } from "../../../shared/context/index.js";
 import type { Result } from "../../../shared/kernel/index.js";
 import type { OrderService } from "../application/order-service.js";
 import type { PickWaveService } from "../application/pick-wave-service.js";
@@ -70,7 +71,14 @@ const listQuery = z
   .strict();
 const holdParams = params.extend({ holdId: z.string().uuid() });
 const pickWaveParams = z.object({ warehouseId, waveNumber });
+const pickTaskParams = pickWaveParams.extend({ taskId: z.string().uuid() });
 const createPickWave = z.object({ orderNumbers: z.array(number).min(1).max(100) }).strict();
+const confirmPick = z
+  .object({
+    version,
+    pickedQuantity: z.number().int().min(0).max(2_000_000_000),
+  })
+  .strict();
 const pickWaveListQuery = z
   .object({
     after: waveNumber.optional(),
@@ -115,6 +123,8 @@ const presentOrder = (order: OutboundOrderDetails) => ({
     uom: line.uom,
     orderedQty: line.orderedQty,
     orderedBaseQty: line.orderedBaseQty,
+    pickedBaseQty: line.pickedBaseQty,
+    remainingBaseQty: line.orderedBaseQty - line.pickedBaseQty,
   })),
   statusHistory: order.statusHistory,
   holds: order.holds,
@@ -261,6 +271,30 @@ export function outboundRoutes(orders: OrderService, waves: PickWaveService) {
       (value) => value,
     );
   });
+
+  router.post(
+    "/warehouses/:warehouseId/waves/:waveNumber/tasks/:taskId/confirm",
+    async (req, res) => {
+      const path = pickTaskParams.safeParse(req.params);
+      if (!path.success) return res.status(400).json(path.error.flatten());
+      const body = confirmPick.safeParse(req.body);
+      if (!body.success) return res.status(400).json(body.error.flatten());
+      return send(
+        res,
+        await waves.confirmTask(
+          path.data.warehouseId.toLowerCase(),
+          path.data.waveNumber,
+          path.data.taskId,
+          body.data.version,
+          body.data.pickedQuantity,
+          req.header("Idempotency-Key") ?? null,
+          currentActor() ?? "anonymous",
+        ),
+        200,
+        (value) => value,
+      );
+    },
+  );
 
   return router;
 }

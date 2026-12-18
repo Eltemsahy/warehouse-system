@@ -15,7 +15,9 @@ import type {
   PickWave,
   PickWaveDetails,
   PickWaveOrder,
+  PickTaskConfirmationContext,
 } from "../domain/model.js";
+import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import { newId } from "../../../shared/kernel/index.js";
 
 const copy = <T>(value: T): T => structuredClone(value);
@@ -153,6 +155,8 @@ export class InMemoryOutboundRepository implements OutboundRepository {
   ): Promise<OutboundOrderDetails> {
     const order = this.requireVersion(orderId, expectedVersion);
     if (order.status === "CANCELLED") return this.aggregate(orderId);
+    if ((this.lines.get(orderId) ?? []).some((line) => line.pickedBaseQty > 0))
+      throw new RuleViolationError("an order with confirmed picks cannot be cancelled");
     if (!["OPEN", "ON_HOLD", "ALLOCATED", "BACKORDERED"].includes(order.status))
       throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be cancelled`);
     const now = new Date();
@@ -317,6 +321,7 @@ export class InMemoryOutboundRepository implements OutboundRepository {
         !task.locationId ||
         task.pickedQuantity !== 0 ||
         task.status !== "OPEN" ||
+        task.version !== 1 ||
         taskIds.has(task.id) ||
         reservations.has(task.reservationId)
       )
@@ -328,7 +333,10 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     }
     for (const orderId of members.keys()) {
       for (const line of this.lines.get(orderId) ?? []) {
-        if (taskQuantities.get(`${orderId}:${line.id}`) !== line.orderedBaseQty)
+        if (
+          (taskQuantities.get(`${orderId}:${line.id}`) ?? 0) !==
+          line.orderedBaseQty - line.pickedBaseQty
+        )
           throw new RuleViolationError("pick tasks must cover each order line exactly");
       }
     }
@@ -352,7 +360,11 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     return this.aggregateWave(wave.id);
   }
 
-  async getPickWave(warehouseId: string, number: string): Promise<PickWaveDetails | null> {
+  async getPickWave(
+    warehouseId: string,
+    number: string,
+    _transaction?: DatabaseTransaction,
+  ): Promise<PickWaveDetails | null> {
     const wave = [...this.waves.values()].find(
       (candidate) => candidate.warehouseId === warehouseId && candidate.number === number,
     );
@@ -367,6 +379,87 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     const items = rows.slice(0, filter.limit).map(copy);
     const last = items[items.length - 1];
     return { items, nextAfter: rows.length > filter.limit && last ? last.number : null };
+  }
+
+  async getPickTaskForConfirmation(
+    warehouseId: string,
+    waveNumber: string,
+    taskId: string,
+    _transaction: DatabaseTransaction,
+  ): Promise<PickTaskConfirmationContext | null> {
+    const wave = [...this.waves.values()].find(
+      (candidate) => candidate.warehouseId === warehouseId && candidate.number === waveNumber,
+    );
+    if (!wave) return null;
+    const task = this.pickTasks.get(wave.id)?.find((candidate) => candidate.id === taskId);
+    if (!task) return null;
+    const order = this.orders.get(task.orderId);
+    if (!order) throw new NotFoundError("order");
+    return {
+      wave: copy(wave),
+      task: copy(task),
+      order: this.aggregate(order.id),
+    };
+  }
+
+  async confirmPickTask(
+    taskId: string,
+    expectedVersion: number,
+    pickedQuantity: number,
+    by: string | null,
+    _transaction: DatabaseTransaction,
+  ): Promise<PickWaveDetails> {
+    const wave = [...this.waves.values()].find((candidate) =>
+      (this.pickTasks.get(candidate.id) ?? []).some((task) => task.id === taskId),
+    );
+    if (!wave) throw new NotFoundError("pick task");
+    const tasks = this.pickTasks.get(wave.id) ?? [];
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    if (!task) throw new NotFoundError("pick task");
+    if (task.version !== expectedVersion)
+      throw new ConflictError(
+        `the pick task was changed by someone else (expected version ${expectedVersion}, found ${task.version})`,
+      );
+    if (wave.status !== "RELEASED" || task.status !== "OPEN")
+      throw new RuleViolationError("only open tasks in a released wave can be confirmed");
+    const order = this.orders.get(task.orderId);
+    if (!order) throw new NotFoundError("order");
+    if (order.status !== "PICKING")
+      throw new RuleViolationError("only orders being picked can be confirmed");
+    const line = this.lines
+      .get(task.orderId)
+      ?.find((candidate) => candidate.id === task.orderLineId);
+    if (
+      !line ||
+      pickedQuantity > task.quantity ||
+      line.pickedBaseQty + pickedQuantity > line.orderedBaseQty
+    )
+      throw new RuleViolationError("picked quantity exceeds the order line remainder");
+
+    line.pickedBaseQty += pickedQuantity;
+    task.pickedQuantity = pickedQuantity;
+    task.status = "COMPLETE";
+    task.version += 1;
+    const orderTasks = tasks.filter((candidate) => candidate.orderId === order.id);
+    if (orderTasks.every((candidate) => candidate.status === "COMPLETE")) {
+      const fullyPicked = (this.lines.get(order.id) ?? []).every(
+        (candidate) => candidate.pickedBaseQty === candidate.orderedBaseQty,
+      );
+      this.recordStatus(
+        order,
+        fullyPicked ? "PICKED" : "BACKORDERED",
+        fullyPicked ? "All items picked" : "Pick confirmed short",
+        by,
+        new Date(),
+        null,
+      );
+      this.orderWaves.delete(order.id);
+    } else {
+      this.bump(order, by, new Date());
+    }
+    if (tasks.every((candidate) => candidate.status === "COMPLETE"))
+      this.waves.set(wave.id, { ...wave, status: "COMPLETED" });
+    return this.aggregateWave(wave.id);
   }
 
   private aggregateWave(waveId: string): PickWaveDetails {

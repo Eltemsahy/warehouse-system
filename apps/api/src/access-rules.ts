@@ -130,6 +130,12 @@ export const outboundRules: Rule[] = [
   write("POST", "/outbound/warehouses/:warehouseId/waves", "outbound.manage", I),
   get("/outbound/warehouses/:warehouseId/waves", "outbound.read", I),
   get("/outbound/warehouses/:warehouseId/waves/:waveNumber", "outbound.read", I),
+  write(
+    "POST",
+    "/outbound/warehouses/:warehouseId/waves/:waveNumber/tasks/:taskId/confirm",
+    "outbound.pick",
+    I,
+  ),
 ];
 
 export const identityRules: Rule[] = [

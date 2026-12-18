@@ -125,6 +125,7 @@ export const PERMISSIONS: readonly Permission[] = [
   "inbound.manage",
   "outbound.read",
   "outbound.manage",
+  "outbound.pick",
 ].map(permission);
 
 const role = (
@@ -161,6 +162,7 @@ export const SYSTEM_ROLES: readonly Role[] = [
       "inbound.manage",
       "outbound.read",
       "outbound.manage",
+      "outbound.pick",
       "locations.read",
       "locations.manage",
       "catalog.read",
@@ -195,6 +197,7 @@ export const SYSTEM_ROLES: readonly Role[] = [
     "catalog.read",
     "inventory.read",
     "outbound.read",
+    "outbound.pick",
   ]),
   role("PACKER", "Packer / shipping clerk", "Verifies, packs and ships orders.", [
     "catalog.read",

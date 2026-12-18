@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { InMemoryUnitOfWork, type UnitOfWork } from "../../shared/database/index.js";
 import type { OutboundRepository } from "../../modules/outbound/application/ports.js";
 import {
   ConflictError,
@@ -21,9 +22,10 @@ const unique = () => randomUUID().replace(/-/g, "").slice(0, 12);
 export function outboundRepositoryContract(
   name: string,
   factory: RepoFactory,
-  options: { skip?: boolean } = {},
+  options: { skip?: boolean; unitOfWork?: UnitOfWork } = {},
 ) {
   const suite = options.skip ? describe.skip : describe;
+  const unitOfWork = options.unitOfWork ?? new InMemoryUnitOfWork();
 
   suite(`OutboundRepository contract: ${name}`, () => {
     it("serializes allocation workflows for the same order", async () => {
@@ -92,6 +94,7 @@ export function outboundRepositoryContract(
       uom: "EA",
       orderedQty: 3,
       orderedBaseQty: 3,
+      pickedBaseQty: 0,
       createdAt: new Date(),
       createdBy: null,
       ...overrides,
@@ -396,6 +399,7 @@ export function outboundRepositoryContract(
         quantity: allocated.lines[0]!.orderedBaseQty,
         pickedQuantity: 0,
         status: "OPEN",
+        version: 1,
       };
       const released = await repository.createPickWave(
         wave,
@@ -427,9 +431,26 @@ export function outboundRepositoryContract(
         id: wave.id,
         pickList: [task],
       });
+      const completed = await unitOfWork.execute((transaction) =>
+        repository.confirmPickTask(task.id, 1, task.quantity, null, transaction),
+      );
+      expect(completed).toMatchObject({
+        status: "COMPLETED",
+        pickList: [{ id: task.id, status: "COMPLETE", pickedQuantity: task.quantity, version: 2 }],
+      });
+      const pickedOrder = await repository.getOrder(allocated.warehouseId, allocated.number);
+      expect(pickedOrder?.statusHistory).toMatchObject([
+        { toStatus: "OPEN" },
+        { toStatus: "ALLOCATED" },
+        { fromStatus: "ALLOCATED", toStatus: "PICKING", reason: "Pick wave released" },
+        { fromStatus: "PICKING", toStatus: "PICKED", reason: "All items picked" },
+      ]);
+      expect(pickedOrder?.lines).toMatchObject([
+        { pickedBaseQty: allocated.lines[0]!.orderedBaseQty },
+      ]);
       expect(
         await repository.listPickWaves({ warehouseId: allocated.warehouseId, limit: 1 }),
-      ).toMatchObject({ items: [{ id: wave.id }], nextAfter: null });
+      ).toMatchObject({ items: [{ id: wave.id, status: "COMPLETED" }], nextAfter: null });
       await expect(
         repository.createPickWave(
           { ...wave, id: randomUUID(), number: await repository.nextPickWaveNumber() },
@@ -437,7 +458,7 @@ export function outboundRepositoryContract(
             {
               orderId: allocated.id,
               orderNumber: allocated.number,
-              expectedVersion: allocated.version + 1,
+              expectedVersion: allocated.version + 2,
             },
           ],
           [{ ...task, id: randomUUID(), waveId: randomUUID() }],

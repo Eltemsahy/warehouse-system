@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { newId } from "../../../shared/kernel/index.js";
+import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import type {
   OrderFilter,
   OrderPage,
@@ -18,6 +19,7 @@ import type {
   PickWave,
   PickWaveDetails,
   PickWaveOrder,
+  PickTaskConfirmationContext,
 } from "../domain/model.js";
 
 interface OrderRow {
@@ -46,6 +48,7 @@ interface LineRow {
   uom: string;
   ordered_qty: number;
   ordered_base_qty: number;
+  picked_base_qty: number;
   created_at: Date;
   created_by: string | null;
 }
@@ -74,7 +77,7 @@ interface PickWaveRow {
   id: string;
   warehouse_id: string;
   number: string;
-  status: "RELEASED";
+  status: PickWave["status"];
   created_at: Date;
   created_by: string | null;
 }
@@ -99,6 +102,7 @@ interface PickTaskRow {
   quantity: number;
   picked_quantity: number;
   status: "OPEN" | "COMPLETE";
+  version: number;
 }
 
 const ORDER_COLUMNS = `id, warehouse_id, number, customer_code, external_ref, status,
@@ -131,6 +135,7 @@ const toLine = (row: LineRow): OutboundOrderLine => ({
   uom: row.uom,
   orderedQty: row.ordered_qty,
   orderedBaseQty: row.ordered_base_qty,
+  pickedBaseQty: row.picked_base_qty,
   createdAt: row.created_at,
   createdBy: row.created_by,
 });
@@ -184,6 +189,7 @@ const toPickTask = (row: PickTaskRow): PickTask => ({
   quantity: row.quantity,
   pickedQuantity: row.picked_quantity,
   status: row.status,
+  version: row.version,
 });
 
 const first = <T>(rows: T[]): T => {
@@ -455,6 +461,15 @@ export class PgOutboundRepository implements OutboundRepository {
   ): Promise<OutboundOrderDetails> {
     return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
       if (order.status === "CANCELLED") return;
+      const { rows: pickedRows } = await client.query<{ has_picked: boolean }>(
+        `SELECT EXISTS (
+           SELECT 1 FROM outbound.sales_order_line
+            WHERE order_id = $1 AND picked_base_qty > 0
+         ) AS has_picked`,
+        [orderId],
+      );
+      if (pickedRows[0]?.has_picked)
+        throw new RuleViolationError("an order with confirmed picks cannot be cancelled");
       if (!["OPEN", "ON_HOLD", "ALLOCATED", "BACKORDERED"].includes(order.status))
         throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be cancelled`);
       await client.query(
@@ -531,7 +546,8 @@ export class PgOutboundRepository implements OutboundRepository {
         throw new RuleViolationError("an order with active holds cannot enter a pick wave");
 
       const { rows: lineRows } = await client.query<LineRow>(
-        `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by
+        `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, picked_base_qty,
+                created_at, created_by
          FROM outbound.sales_order_line WHERE order_id = ANY($1::uuid[])`,
         [orderIds],
       );
@@ -572,7 +588,10 @@ export class PgOutboundRepository implements OutboundRepository {
       }
       for (const orderId of currentOrders.keys()) {
         for (const line of orderLines.get(orderId) ?? []) {
-          if (taskQuantities.get(`${orderId}:${line.id}`) !== line.ordered_base_qty)
+          if (
+            (taskQuantities.get(`${orderId}:${line.id}`) ?? 0) !==
+            line.ordered_base_qty - line.picked_base_qty
+          )
             throw new RuleViolationError("pick tasks must cover each order line exactly");
         }
       }
@@ -637,7 +656,19 @@ export class PgOutboundRepository implements OutboundRepository {
     }
   }
 
-  async getPickWave(warehouseId: string, number: string): Promise<PickWaveDetails | null> {
+  async getPickWave(
+    warehouseId: string,
+    number: string,
+    transaction?: DatabaseTransaction,
+  ): Promise<PickWaveDetails | null> {
+    if (transaction) {
+      const { rows } = await transaction.query<PickWaveRow>(
+        `SELECT id, warehouse_id, number, status, created_at, created_by
+         FROM outbound.pick_wave WHERE warehouse_id = $1 AND number = $2`,
+        [warehouseId, number],
+      );
+      return rows[0] ? this.aggregatePickWave(transaction, rows[0].id) : null;
+    }
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
@@ -675,6 +706,154 @@ export class PgOutboundRepository implements OutboundRepository {
       items: pageRows.map(toPickWave),
       nextAfter: hasMore ? (pageRows[pageRows.length - 1]?.number ?? null) : null,
     };
+  }
+
+  async getPickTaskForConfirmation(
+    warehouseId: string,
+    waveNumber: string,
+    taskId: string,
+    transaction: DatabaseTransaction,
+  ): Promise<PickTaskConfirmationContext | null> {
+    const database = transaction ?? this.pool;
+    const lock = transaction ? "FOR UPDATE OF t, w, o" : "";
+    const { rows } = await database.query<{ wave_id: string; order_id: string }>(
+      `SELECT t.wave_id, t.order_id
+       FROM outbound.pick_task t
+       JOIN outbound.pick_wave w ON w.id = t.wave_id
+       JOIN outbound.sales_order o ON o.id = t.order_id
+       WHERE w.warehouse_id = $1 AND w.number = $2 AND t.id = $3
+       ${lock}`,
+      [warehouseId, waveNumber, taskId],
+    );
+    const row = rows[0];
+    if (!row) return null;
+    const wave = await this.aggregatePickWave(database, row.wave_id);
+    const order = await this.aggregate(database, row.order_id);
+    const task = wave.pickList.find((candidate) => candidate.id === taskId);
+    if (!task) throw new Error("pick task disappeared while reading its confirmation context");
+    return { wave, task, order };
+  }
+
+  async confirmPickTask(
+    taskId: string,
+    expectedVersion: number,
+    pickedQuantity: number,
+    by: string | null,
+    transaction: DatabaseTransaction,
+  ): Promise<PickWaveDetails> {
+    if (!transaction) throw new Error("pick confirmation requires a database transaction");
+    const { rows } = await transaction.query<{
+      wave_id: string;
+      order_id: string;
+      order_line_id: string;
+      task_quantity: number;
+      task_status: PickTask["status"];
+      task_version: number;
+      order_status: OutboundOrder["status"];
+      wave_status: PickWave["status"];
+    }>(
+      `SELECT t.wave_id, t.order_id, t.order_line_id, t.quantity AS task_quantity,
+              t.status AS task_status, t.version AS task_version, o.status AS order_status,
+              w.status AS wave_status
+       FROM outbound.pick_task t
+       JOIN outbound.pick_wave w ON w.id = t.wave_id
+       JOIN outbound.sales_order o ON o.id = t.order_id
+       WHERE t.id = $1
+       FOR UPDATE OF t, w, o`,
+      [taskId],
+    );
+    const current = rows[0];
+    if (!current) throw new NotFoundError("pick task");
+    if (current.task_version !== expectedVersion)
+      throw new ConflictError(
+        `the pick task was changed by someone else (expected version ${expectedVersion}, found ${current.task_version})`,
+      );
+    if (
+      current.wave_status !== "RELEASED" ||
+      current.task_status !== "OPEN" ||
+      current.order_status !== "PICKING"
+    )
+      throw new RuleViolationError("only open tasks in a released wave can be confirmed");
+    if (
+      !Number.isSafeInteger(pickedQuantity) ||
+      pickedQuantity < 0 ||
+      pickedQuantity > current.task_quantity
+    )
+      throw new RuleViolationError(
+        "picked quantity must be between zero and the allocated quantity",
+      );
+
+    const lineUpdate = await transaction.query(
+      `UPDATE outbound.sales_order_line
+          SET picked_base_qty = picked_base_qty + $3
+        WHERE id = $1 AND order_id = $2
+          AND picked_base_qty + $3 <= ordered_base_qty`,
+      [current.order_line_id, current.order_id, pickedQuantity],
+    );
+    if (lineUpdate.rowCount !== 1)
+      throw new RuleViolationError("picked quantity exceeds the order line remainder");
+
+    const taskUpdate = await transaction.query(
+      `UPDATE outbound.pick_task
+          SET picked_quantity = $3, status = 'COMPLETE', version = version + 1
+        WHERE id = $1 AND version = $2 AND status = 'OPEN'`,
+      [taskId, expectedVersion, pickedQuantity],
+    );
+    if (taskUpdate.rowCount !== 1)
+      throw new ConflictError("the pick task was changed by someone else");
+
+    const { rows: orderRows } = await transaction.query<OrderRow>(
+      `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order WHERE id = $1`,
+      [current.order_id],
+    );
+    const orderRow = orderRows[0];
+    if (!orderRow) throw new NotFoundError("order");
+    const order = toOrder(orderRow);
+    const unfinishedOrderTasks = await transaction.query(
+      `SELECT 1 FROM outbound.pick_task
+        WHERE wave_id = $1 AND order_id = $2 AND status <> 'COMPLETE' LIMIT 1`,
+      [current.wave_id, current.order_id],
+    );
+    if (unfinishedOrderTasks.rowCount === 0) {
+      const { rows: lineRows } = await transaction.query<{
+        fully_picked: boolean;
+      }>(
+        `SELECT COALESCE(bool_and(picked_base_qty = ordered_base_qty), false) AS fully_picked
+           FROM outbound.sales_order_line WHERE order_id = $1`,
+        [current.order_id],
+      );
+      const fullyPicked = lineRows[0]?.fully_picked ?? false;
+      await this.changeStatus(
+        transaction,
+        order,
+        fullyPicked ? "PICKED" : "BACKORDERED",
+        fullyPicked ? "All items picked" : "Pick confirmed short",
+        by,
+        null,
+      );
+      await transaction.query(
+        `UPDATE outbound.pick_wave_order SET completed_at = now()
+          WHERE wave_id = $1 AND order_id = $2 AND completed_at IS NULL`,
+        [current.wave_id, current.order_id],
+      );
+    } else {
+      await this.bump(transaction, order, by);
+    }
+
+    const unfinishedWaveTasks = await transaction.query(
+      `SELECT 1 FROM outbound.pick_task WHERE wave_id = $1 AND status <> 'COMPLETE' LIMIT 1`,
+      [current.wave_id],
+    );
+    if (unfinishedWaveTasks.rowCount === 0)
+      await transaction.query("UPDATE outbound.pick_wave SET status = 'COMPLETED' WHERE id = $1", [
+        current.wave_id,
+      ]);
+    const { rows: waveRows } = await transaction.query<PickWaveRow>(
+      "SELECT id, warehouse_id, number, status, created_at, created_by FROM outbound.pick_wave WHERE id = $1",
+      [current.wave_id],
+    );
+    if (!waveRows[0]) throw new NotFoundError("pick wave");
+    return this.aggregatePickWave(transaction, waveRows[0].id);
   }
 
   private async updateTransaction(
@@ -756,7 +935,8 @@ export class PgOutboundRepository implements OutboundRepository {
     const orderRow = orderRows[0];
     if (!orderRow) throw new NotFoundError("order");
     const lineRows = await db.query<LineRow>(
-      `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by
+      `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, picked_base_qty,
+              created_at, created_by
        FROM outbound.sales_order_line WHERE order_id = $1 ORDER BY line_no`,
       [orderId],
     );
@@ -800,7 +980,7 @@ export class PgOutboundRepository implements OutboundRepository {
     );
     const taskRows = await db.query<PickTaskRow>(
       `SELECT id, wave_id, order_id, order_number, order_line_id, line_no, reservation_id,
-              sku, location_id, quantity, picked_quantity, status
+              sku, location_id, quantity, picked_quantity, status, version
        FROM outbound.pick_task WHERE wave_id = $1
        ORDER BY location_id, sku, order_number, line_no`,
       [waveId],

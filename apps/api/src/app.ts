@@ -10,6 +10,7 @@ import {
   InMemoryIdempotencyStore,
   PgIdempotencyStore,
 } from "../../../shared/http/index.js";
+import { InMemoryUnitOfWork, PgUnitOfWork } from "../../../shared/database/index.js";
 import { InMemoryAuditTrail, PgAuditTrail } from "../../../shared/audit/index.js";
 import { DailyJob } from "../../../shared/jobs/index.js";
 import { logger } from "../../../shared/observability/index.js";
@@ -73,6 +74,7 @@ function createPersistence() {
       auditor: new PgLedgerAuditor(pool),
       dispatcher: new PgOutbox(pool),
       idempotencyStore: new PgIdempotencyStore(pool),
+      unitOfWork: new PgUnitOfWork(pool),
       locationsRepository: new PgLocationsRepository(pool),
       catalogRepository: new PgCatalogRepository(pool),
       identityRepository: new PgIdentityRepository(pool),
@@ -90,6 +92,7 @@ function createPersistence() {
     auditor: undefined, // the in-memory ledger keeps no separate cache to audit
     dispatcher: outbox,
     idempotencyStore: new InMemoryIdempotencyStore(),
+    unitOfWork: new InMemoryUnitOfWork(),
     locationsRepository: new InMemoryLocationsRepository(),
     catalogRepository: new InMemoryCatalogRepository(),
     identityRepository: new InMemoryIdentityRepository(),
@@ -125,6 +128,7 @@ export function buildApp() {
     auditTrail,
     inboundRepository,
     outboundRepository,
+    unitOfWork,
     readiness,
   } = createPersistence();
 
@@ -193,7 +197,25 @@ export function buildApp() {
       release: async (reservationId, by) => {
         await inventory.releaseReservation(reservationId, by);
       },
+      settleReservation: async (input, transaction) =>
+        (await inventory.settleReservation(
+          {
+            id: input.reservationId,
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            locationId: input.locationId,
+            quantity: input.quantity,
+            orderLineId: input.orderLineId,
+            consumedQuantity: input.consumedQuantity,
+            pickTaskId: input.pickTaskId,
+            createdBy: input.createdBy,
+          },
+          transaction,
+        )) !== null,
     },
+    unitOfWork,
+    completeIdempotency: (key, userId, status, body, transaction) =>
+      idempotencyStore.complete(key, userId, status, body, transaction),
   });
 
   // Nothing below this line is reachable without passing the rules in access-rules.ts: a valid

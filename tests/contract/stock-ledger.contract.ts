@@ -226,6 +226,78 @@ export function stockLedgerContract(
       expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(0);
     });
 
+    it("atomically issues picked stock and releases the unpicked reservation balance", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku, orderLineId] = [newWarehouse(), uniqueSku(), randomUUID()];
+      await ledger.append([move(warehouseId, sku, "A-01", 10)]);
+      const reservation = await ledger.reserve({
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 6,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: orderLineId,
+      });
+
+      const settled = await ledger.settleReservation(
+        {
+          id: reservation.id,
+          warehouseId,
+          sku,
+          locationId: "A-01",
+          quantity: reservation.quantity,
+          orderLineId,
+          consumedQuantity: 4,
+          pickTaskId: randomUUID(),
+          createdBy: null,
+        },
+        null,
+      );
+
+      expect(settled).toMatchObject({
+        status: "RELEASED",
+        quantity: 6,
+        consumedQuantity: 4,
+      });
+      expect(settled.releasedAt).toBeInstanceOf(Date);
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(6);
+      expect(await ledger.available(warehouseId, sku, "A-01")).toBe(6);
+      expect(
+        await ledger.activeReservationsForReference(
+          warehouseId,
+          "OUTBOUND_ORDER_LINE",
+          orderLineId,
+        ),
+      ).toEqual([]);
+      const fullReservation = await ledger.reserve({
+        reservationKey: randomUUID(),
+        warehouseId,
+        sku,
+        locationId: "A-01",
+        quantity: 6,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: orderLineId,
+      });
+      const consumed = await ledger.settleReservation(
+        {
+          id: fullReservation.id,
+          warehouseId,
+          sku,
+          locationId: "A-01",
+          quantity: fullReservation.quantity,
+          orderLineId,
+          consumedQuantity: 6,
+          pickTaskId: randomUUID(),
+          createdBy: null,
+        },
+        null,
+      );
+      expect(consumed).toMatchObject({ status: "CONSUMED", consumedQuantity: 6 });
+      expect(consumed.consumedAt).toBeInstanceOf(Date);
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(0);
+    });
+
     it("expires reservations and serializes concurrent reservations", async () => {
       const ledger = await factory();
       const [warehouseId, sku] = [newWarehouse(), uniqueSku()];

@@ -6,6 +6,7 @@ export interface StockReservation {
   sku: string;
   locationId: string;
   quantity: number;
+  consumedQuantity: number;
   referenceType: string;
   referenceId: string;
   createdAt: Date;

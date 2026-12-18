@@ -1,4 +1,5 @@
 import type { DomainEvent } from "../../../shared/kernel/index.js";
+import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import type { StockMovement } from "../domain/stock-movement.js";
 import type {
   ReserveStockInput,
@@ -23,6 +24,20 @@ export interface StockLedger {
   reserve(input: ReserveStockInput): Promise<StockReservation>;
   /** Release an active reservation. Releasing it more than once is safe. */
   releaseReservation(id: string, by?: string | null): Promise<StockReservation>;
+  settleReservation(
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      quantity: number;
+      orderLineId: string;
+      consumedQuantity: number;
+      pickTaskId: string;
+      createdBy: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation>;
   /** Active, unexpired reservations for one business reference. */
   activeReservationsForReference(
     warehouseId: string,

@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import type { DatabaseTransaction } from "../database/index.js";
 import type { BeginResult, IdempotencyStore } from "./idempotency-store.js";
 
 interface Row {
@@ -51,8 +52,15 @@ export class PgIdempotencyStore implements IdempotencyStore {
     throw new Error("could not claim idempotency key");
   }
 
-  async complete(key: string, userId: string, status: number, body: unknown): Promise<void> {
-    await this.pool.query(
+  async complete(
+    key: string,
+    userId: string,
+    status: number,
+    body: unknown,
+    transaction?: DatabaseTransaction,
+  ): Promise<void> {
+    const database = transaction ?? this.pool;
+    await database.query(
       `UPDATE platform.idempotency_key
           SET response_status = $3, response_body = $4::jsonb
         WHERE key = $1 AND user_id = $2 AND response_status IS NULL`,

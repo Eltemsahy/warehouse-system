@@ -5,7 +5,12 @@ import { TransferStock } from "./application/transfer-stock.js";
 import type { LedgerAuditor, StockLedger, StockReferences } from "./application/ports.js";
 import { InMemoryLedger } from "./infrastructure/in-memory-ledger.js";
 import { inventoryRoutes } from "./api/routes.js";
-import { InsufficientAvailableStockError } from "./domain/errors.js";
+import {
+  InsufficientAvailableStockError,
+  InsufficientStockError,
+  ReservationConflictError,
+  ReservationNotFoundError,
+} from "./domain/errors.js";
 
 /**
  * Events are no longer published directly: the ledger stores them in the outbox in the same
@@ -36,6 +41,23 @@ export function createInventoryModule(
       }
     },
     releaseReservation: (id: string, by?: string | null) => ledger.releaseReservation(id, by),
+    settleReservation: async (
+      input: Parameters<StockLedger["settleReservation"]>[0],
+      transaction: Parameters<StockLedger["settleReservation"]>[1],
+    ) => {
+      try {
+        return await ledger.settleReservation(input, transaction);
+      } catch (error) {
+        if (
+          error instanceof InsufficientAvailableStockError ||
+          error instanceof InsufficientStockError ||
+          error instanceof ReservationConflictError ||
+          error instanceof ReservationNotFoundError
+        )
+          return null;
+        throw error;
+      }
+    },
     activeReservationsForReference: (
       warehouseId: string,
       referenceType: string,

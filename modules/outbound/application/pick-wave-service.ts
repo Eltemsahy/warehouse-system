@@ -1,15 +1,28 @@
 import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
-import { NotFoundError, OutboundError, RuleViolationError } from "../domain/errors.js";
+import {
+  InMemoryUnitOfWork,
+  type DatabaseTransaction,
+  type UnitOfWork,
+} from "../../../shared/database/index.js";
+import {
+  ConflictError,
+  NotFoundError,
+  OutboundError,
+  RuleViolationError,
+} from "../domain/errors.js";
 import {
   ORDER_NUMBER_PATTERN,
   type OutboundOrderDetails,
+  type PickTaskConfirmationContext,
   type PickTask,
   type PickWave,
   type PickWaveDetails,
 } from "../domain/model.js";
 import type {
+  CompleteOutboundIdempotency,
   OutboundRepository,
+  OutboundStock,
   PickWaveFilter,
   PickWavePage,
   PickWaveOrderVersion,
@@ -32,6 +45,9 @@ export class PickWaveService {
   constructor(
     private readonly repository: OutboundRepository,
     private readonly orders: OrderService,
+    private readonly stock?: OutboundStock,
+    private readonly unitOfWork: UnitOfWork = new InMemoryUnitOfWork(),
+    private readonly completeIdempotency?: CompleteOutboundIdempotency,
   ) {}
 
   async create(
@@ -102,9 +118,14 @@ export class PickWaveService {
           quantity: allocation.quantity,
           pickedQuantity: 0,
           status: "OPEN",
+          version: 1,
         });
       }
-      if (order.lines.some((line) => quantities.get(line.id) !== line.orderedBaseQty))
+      if (
+        order.lines.some(
+          (line) => quantities.get(line.id) !== line.orderedBaseQty - line.pickedBaseQty,
+        )
+      )
         return violation(`order ${order.number} is not fully allocated`);
     }
 
@@ -127,5 +148,109 @@ export class PickWaveService {
 
   list(filter: PickWaveFilter): Promise<PickWavePage> {
     return this.repository.listPickWaves(filter);
+  }
+
+  async confirmTask(
+    warehouseId: string,
+    waveNumber: string,
+    taskId: string,
+    version: number,
+    pickedQuantity: number,
+    idempotencyKey: string | null,
+    userId: string,
+  ): Promise<Result<PickWaveDetails, OutboundError>> {
+    if (!Number.isSafeInteger(pickedQuantity) || pickedQuantity < 0)
+      return violation("picked quantity must be a non-negative whole number");
+    return attempt(() =>
+      this.unitOfWork.execute(async (transaction) => {
+        if (transaction) {
+          const context = await this.repository.getPickTaskForConfirmation(
+            warehouseId,
+            waveNumber,
+            taskId,
+            transaction,
+          );
+          if (!context) throw new NotFoundError("pick task");
+          return this.confirmWithin(
+            context,
+            version,
+            pickedQuantity,
+            idempotencyKey,
+            userId,
+            transaction,
+          );
+        }
+
+        const initial = await this.repository.getPickTaskForConfirmation(
+          warehouseId,
+          waveNumber,
+          taskId,
+          null,
+        );
+        if (!initial) throw new NotFoundError("pick task");
+        return this.repository.withAllocationLock(initial.order.id, async () => {
+          const context = await this.repository.getPickTaskForConfirmation(
+            warehouseId,
+            waveNumber,
+            taskId,
+            null,
+          );
+          if (!context) throw new NotFoundError("pick task");
+          return this.confirmWithin(context, version, pickedQuantity, idempotencyKey, userId, null);
+        });
+      }),
+    );
+  }
+
+  private async confirmWithin(
+    context: PickTaskConfirmationContext,
+    version: number,
+    pickedQuantity: number,
+    idempotencyKey: string | null,
+    userId: string,
+    transaction: DatabaseTransaction,
+  ): Promise<PickWaveDetails> {
+    const { task, wave, order } = context;
+    if (task.version !== version)
+      throw new ConflictError(
+        `the pick task was changed by someone else (expected version ${version}, found ${task.version})`,
+      );
+    if (wave.status !== "RELEASED" || task.status !== "OPEN" || order.status !== "PICKING")
+      throw new RuleViolationError("only open tasks in a released wave can be confirmed");
+    if (order.holds.some((hold) => hold.releasedAt === null))
+      throw new RuleViolationError("an order with active holds cannot be picked");
+    if (pickedQuantity > task.quantity)
+      throw new RuleViolationError("picked quantity cannot exceed the allocated quantity");
+    const line = order.lines.find((candidate) => candidate.id === task.orderLineId);
+    if (!line || line.pickedBaseQty + pickedQuantity > line.orderedBaseQty)
+      throw new RuleViolationError("picked quantity exceeds the order line remainder");
+    const stock = this.stock;
+    if (!stock) throw new RuleViolationError("inventory reservations are not configured");
+    const actor = currentActor();
+    const settled = await stock.settleReservation(
+      {
+        reservationId: task.reservationId,
+        warehouseId: order.warehouseId,
+        sku: task.sku,
+        locationId: task.locationId,
+        quantity: task.quantity,
+        orderLineId: task.orderLineId,
+        consumedQuantity: pickedQuantity,
+        pickTaskId: task.id,
+        createdBy: actor,
+      },
+      transaction,
+    );
+    if (!settled) throw new RuleViolationError("the stock reservation could not be settled");
+    const result = await this.repository.confirmPickTask(
+      task.id,
+      version,
+      pickedQuantity,
+      actor,
+      transaction,
+    );
+    if (idempotencyKey && this.completeIdempotency)
+      await this.completeIdempotency(idempotencyKey, userId, 200, result, transaction);
+    return result;
   }
 }

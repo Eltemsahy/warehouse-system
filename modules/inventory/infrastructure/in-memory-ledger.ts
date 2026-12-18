@@ -14,6 +14,9 @@ import {
   type StockReservation,
 } from "../domain/stock-reservation.js";
 import type { StockMovement } from "../domain/stock-movement.js";
+import { createMovement } from "../domain/stock-movement.js";
+import { stockAdjusted } from "../domain/events.js";
+import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import { newId } from "../../../shared/kernel/index.js";
 
 const key = (warehouseId: string, sku: string, locationId: string) =>
@@ -98,6 +101,7 @@ export class InMemoryLedger implements StockLedger {
       sku: input.sku,
       locationId: input.locationId,
       quantity: input.quantity,
+      consumedQuantity: 0,
       referenceType: input.referenceType,
       referenceId: input.referenceId,
       createdAt: new Date(),
@@ -120,6 +124,67 @@ export class InMemoryLedger implements StockLedger {
       reservation.releasedBy = by;
     }
     return structuredClone(reservation);
+  }
+
+  async settleReservation(
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      quantity: number;
+      orderLineId: string;
+      consumedQuantity: number;
+      pickTaskId: string;
+      createdBy: string | null;
+    },
+    _transaction: DatabaseTransaction,
+  ): Promise<StockReservation> {
+    const reservation = this.reservations.get(input.id);
+    if (!reservation) throw new ReservationNotFoundError();
+    if (
+      !reservationIsActive(reservation) ||
+      reservation.warehouseId !== input.warehouseId ||
+      reservation.sku !== input.sku ||
+      reservation.locationId !== input.locationId ||
+      reservation.quantity !== input.quantity ||
+      reservation.referenceType !== "OUTBOUND_ORDER_LINE" ||
+      reservation.referenceId !== input.orderLineId ||
+      !Number.isSafeInteger(input.consumedQuantity) ||
+      input.consumedQuantity < 0 ||
+      input.consumedQuantity > input.quantity
+    )
+      throw new ReservationConflictError("reservation does not match the pick task");
+
+    const now = new Date();
+    const updated: StockReservation = {
+      ...reservation,
+      status: input.consumedQuantity === input.quantity ? "CONSUMED" : "RELEASED",
+      consumedQuantity: input.consumedQuantity,
+      releasedAt: input.consumedQuantity === input.quantity ? null : now,
+      releasedBy: input.consumedQuantity === input.quantity ? null : input.createdBy,
+      consumedAt: input.consumedQuantity === input.quantity ? now : null,
+    };
+    this.reservations.set(input.id, updated);
+    try {
+      if (input.consumedQuantity > 0) {
+        const movement = createMovement({
+          createdBy: input.createdBy,
+          warehouseId: input.warehouseId,
+          sku: input.sku,
+          locationId: input.locationId,
+          quantityDelta: -input.consumedQuantity,
+          type: "ISSUE",
+          reason: "Outbound pick confirmed",
+          referenceId: input.pickTaskId,
+        });
+        await this.append([movement], [stockAdjusted(movement)]);
+      }
+    } catch (error) {
+      this.reservations.set(input.id, reservation);
+      throw error;
+    }
+    return structuredClone(updated);
   }
 
   async activeReservationsForReference(

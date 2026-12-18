@@ -51,6 +51,9 @@ class CaptureLedger implements StockLedger {
   async releaseReservation(_id: string): Promise<StockReservation> {
     throw new Error("CaptureLedger does not support reservations");
   }
+  async settleReservation(): Promise<StockReservation> {
+    throw new Error("CaptureLedger does not support reservations");
+  }
   async activeReservationsForReference(
     _warehouseId: string,
     _referenceType: string,

@@ -1,6 +1,8 @@
 import express from "express";
 import { afterAll, describe, expect, it } from "vitest";
 import { errorHandler } from "../../apps/api/src/http.js";
+import { InMemoryUnitOfWork } from "../../shared/database/index.js";
+import { idempotency, InMemoryIdempotencyStore } from "../../shared/http/index.js";
 import {
   createOutboundModule,
   type OutboundMasterData,
@@ -56,6 +58,7 @@ async function start(stock: Array<{ sku: string; locationId: string; quantity: n
     ),
   );
   const inventory = createInventoryModule({ ledger });
+  const idempotencyStore = new InMemoryIdempotencyStore();
   const outboundStock: OutboundStock = {
     availabilityForSku: async (warehouseId, sku) =>
       (await inventory.getAvailabilityForSku(warehouseId, sku)).map(
@@ -82,24 +85,56 @@ async function start(stock: Array<{ sku: string; locationId: string; quantity: n
     release: async (reservationId, by) => {
       await inventory.releaseReservation(reservationId, by);
     },
+    settleReservation: async (input, transaction) =>
+      (await inventory.settleReservation(
+        {
+          id: input.reservationId,
+          warehouseId: input.warehouseId,
+          sku: input.sku,
+          locationId: input.locationId,
+          quantity: input.quantity,
+          orderLineId: input.orderLineId,
+          consumedQuantity: input.consumedQuantity,
+          pickTaskId: input.pickTaskId,
+          createdBy: input.createdBy,
+        },
+        transaction,
+      )) !== null,
   };
   const app = express();
   app.use(express.json());
-  app.use("/outbound", createOutboundModule({ masterData, stock: outboundStock }).router);
+  app.use(idempotency(idempotencyStore));
+  app.use(
+    "/outbound",
+    createOutboundModule({
+      masterData,
+      stock: outboundStock,
+      unitOfWork: new InMemoryUnitOfWork(),
+      completeIdempotency: (key, userId, status, body, transaction) =>
+        idempotencyStore.complete(key, userId, status, body, transaction),
+    }).router,
+  );
   app.use(errorHandler);
   return { base: await serve(app), inventory };
 }
 
-async function call(base: string, method: string, path: string, body?: unknown) {
+async function call(
+  base: string,
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+) {
   const response = await fetch(`${base}/outbound/warehouses/${WAREHOUSE}${path}`, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", ...headers },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await response.text();
   return {
     status: response.status,
     body: text ? (JSON.parse(text) as ApiBody) : null,
+    replayed: response.headers.get("Idempotent-Replayed") === "true",
   };
 }
 
@@ -281,7 +316,7 @@ describe("outbound order API", () => {
   });
 
   it("releases fully allocated orders into a wave with a persisted location-sorted pick list", async () => {
-    const { base } = await start([
+    const { base, inventory } = await start([
       { sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
       { sku: "WIDGET-2", locationId: "B-01", quantity: 24 },
     ]);
@@ -323,6 +358,50 @@ describe("outbound order API", () => {
         ({ locationId }) => locationId,
       ),
     ).toEqual(["A-01", "B-01"]);
+    const tasks = released.body?.pickList ?? [];
+    const firstTask = tasks[0]!;
+    const firstPick = await call(
+      base,
+      "POST",
+      `/waves/WV-00000001/tasks/${String(firstTask.id)}/confirm`,
+      { version: 1, pickedQuantity: Number(firstTask.quantity) },
+      { "Idempotency-Key": "pick-task-first" },
+    );
+    expect(firstPick.status).toBe(200);
+    const replay = await call(
+      base,
+      "POST",
+      `/waves/WV-00000001/tasks/${String(firstTask.id)}/confirm`,
+      { version: 1, pickedQuantity: Number(firstTask.quantity) },
+      { "Idempotency-Key": "pick-task-first" },
+    );
+    expect(replay.replayed).toBe(true);
+    expect(replay.body).toEqual(firstPick.body);
+
+    const secondTask = tasks[1]!;
+    const completed = await call(
+      base,
+      "POST",
+      `/waves/WV-00000001/tasks/${String(secondTask.id)}/confirm`,
+      { version: 1, pickedQuantity: Number(secondTask.quantity) },
+    );
+    expect(completed.body).toMatchObject({
+      status: "COMPLETED",
+      pickList: [
+        { status: "COMPLETE", pickedQuantity: 4, version: 2 },
+        { status: "COMPLETE", pickedQuantity: 24, version: 2 },
+      ],
+    });
+    expect((await call(base, "GET", "/orders/OB-00000001")).body).toMatchObject({
+      status: "PICKED",
+      version: 5,
+      lines: [
+        { lineNo: 1, pickedBaseQty: 4, remainingBaseQty: 0 },
+        { lineNo: 2, pickedBaseQty: 24, remainingBaseQty: 0 },
+      ],
+    });
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
     expect(
       (
         await call(base, "POST", "/waves", {
@@ -330,6 +409,84 @@ describe("outbound order API", () => {
         })
       ).status,
     ).toBe(422);
+  });
+
+  it("backorders a short pick and later allocates only the unpicked remainder", async () => {
+    const { base, inventory } = await start([
+      { sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
+      { sku: "WIDGET-2", locationId: "B-01", quantity: 24 },
+    ]);
+    await call(base, "POST", "/orders", orderInput());
+    await call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 });
+    const firstWave = await call(base, "POST", "/waves", {
+      orderNumbers: ["OB-00000001"],
+    });
+    const tasks = firstWave.body?.pickList;
+    expect(tasks).toHaveLength(2);
+    const firstTask = tasks?.[0];
+    const secondTask = tasks?.[1];
+    if (!firstTask || !secondTask) throw new Error("expected two pick tasks");
+
+    await call(
+      base,
+      "POST",
+      `/waves/${String(firstWave.body?.number)}/tasks/${String(firstTask.id)}/confirm`,
+      { version: 1, pickedQuantity: 3 },
+    );
+    const short = await call(
+      base,
+      "POST",
+      `/waves/${String(firstWave.body?.number)}/tasks/${String(secondTask.id)}/confirm`,
+      { version: 1, pickedQuantity: 24 },
+    );
+    expect(short.body).toMatchObject({ status: "COMPLETED" });
+    expect((await call(base, "GET", "/orders/OB-00000001")).body).toMatchObject({
+      status: "BACKORDERED",
+      version: 5,
+      lines: [
+        { lineNo: 1, pickedBaseQty: 3, remainingBaseQty: 1 },
+        { lineNo: 2, pickedBaseQty: 24, remainingBaseQty: 0 },
+      ],
+    });
+    expect((await call(base, "POST", "/orders/OB-00000001/cancel", { version: 5 })).status).toBe(
+      422,
+    );
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(1);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+
+    const replenished = await inventory.adjust.execute({
+      warehouseId: WAREHOUSE,
+      sku: "WIDGET-1",
+      locationId: "A-01",
+      delta: 1,
+      reason: "short-pick replenishment",
+    });
+    expect(replenished.ok).toBe(true);
+    const reallocated = await call(base, "POST", "/orders/OB-00000001/allocate", { version: 5 });
+    expect(reallocated.body).toMatchObject({
+      status: "ALLOCATED",
+      version: 6,
+      allocations: [{ lineNo: 1, quantity: 1 }],
+    });
+    const secondWave = await call(base, "POST", "/waves", {
+      orderNumbers: ["OB-00000001"],
+    });
+    expect(secondWave.body?.pickList).toHaveLength(1);
+    expect(secondWave.body?.pickList?.[0]).toMatchObject({ lineNo: 1, quantity: 1 });
+    const finalPick = await call(
+      base,
+      "POST",
+      `/waves/${String(secondWave.body?.number)}/tasks/${String(secondWave.body?.pickList?.[0]?.id)}/confirm`,
+      { version: 1, pickedQuantity: 1 },
+    );
+    expect(finalPick.body).toMatchObject({ status: "COMPLETED" });
+    expect((await call(base, "GET", "/orders/OB-00000001")).body).toMatchObject({
+      status: "PICKED",
+      lines: [
+        { lineNo: 1, pickedBaseQty: 4, remainingBaseQty: 0 },
+        { lineNo: 2, pickedBaseQty: 24, remainingBaseQty: 0 },
+      ],
+    });
   });
 
   it("rejects a mixed eligible and ineligible wave without changing any order", async () => {

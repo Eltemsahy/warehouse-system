@@ -1,3 +1,5 @@
+import type { DatabaseTransaction } from "../database/index.js";
+
 export type BeginResult =
   /** First time this key is seen (or the old record expired): run the request. */
   | { kind: "claimed" }
@@ -13,7 +15,13 @@ export interface IdempotencyStore {
   /** Atomically claims the key, or reports what already exists for it. */
   begin(key: string, userId: string, requestHash: string, ttlMs: number): Promise<BeginResult>;
   /** Records the response of a claimed key. `body` null means "no body". */
-  complete(key: string, userId: string, status: number, body: unknown): Promise<void>;
+  complete(
+    key: string,
+    userId: string,
+    status: number,
+    body: unknown,
+    transaction?: DatabaseTransaction,
+  ): Promise<void>;
   /** Drops a claimed, unfinished key so the client can retry. No-op once completed. */
   release(key: string, userId: string): Promise<void>;
   /** Deletes expired records. Returns how many were removed. */
@@ -47,7 +55,13 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     return { kind: "replay", status: existing.status, body: existing.body } as const;
   }
 
-  async complete(key: string, userId: string, status: number, body: unknown) {
+  async complete(
+    key: string,
+    userId: string,
+    status: number,
+    body: unknown,
+    _transaction?: DatabaseTransaction,
+  ) {
     const entry = this.entries.get(this.id(key, userId));
     if (!entry || entry.status !== null) return;
     entry.status = status;

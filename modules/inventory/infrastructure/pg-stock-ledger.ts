@@ -1,8 +1,10 @@
 import type { Pool, PoolClient } from "pg";
 import { insertOutboxEvents } from "../../../shared/events/index.js";
 import { newId, type DomainEvent } from "../../../shared/kernel/index.js";
+import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import type { StockLedger } from "../application/ports.js";
-import type { StockMovement } from "../domain/stock-movement.js";
+import { createMovement, type StockMovement } from "../domain/stock-movement.js";
+import { stockAdjusted } from "../domain/events.js";
 import {
   InsufficientAvailableStockError,
   InsufficientStockError,
@@ -25,6 +27,7 @@ interface ReservationRow {
   sku: string;
   location_id: string;
   quantity: number;
+  consumed_quantity: number;
   reference_type: string;
   reference_id: string;
   created_at: Date;
@@ -43,6 +46,7 @@ const toReservation = (row: ReservationRow): StockReservation => ({
   sku: row.sku,
   locationId: row.location_id,
   quantity: row.quantity,
+  consumedQuantity: row.consumed_quantity,
   referenceType: row.reference_type,
   referenceId: row.reference_id,
   createdAt: row.created_at,
@@ -54,8 +58,8 @@ const toReservation = (row: ReservationRow): StockReservation => ({
 });
 
 const RESERVATION_COLUMNS = `id, status, reservation_key, warehouse_id, sku, location_id, quantity,
-  reference_type, reference_id, created_at, created_by, expires_at, released_at, released_by,
-  consumed_at`;
+  consumed_quantity, reference_type, reference_id, created_at, created_by, expires_at,
+  released_at, released_by, consumed_at`;
 
 export class PgStockLedger implements StockLedger {
   constructor(private pool: Pool) {}
@@ -63,67 +67,10 @@ export class PgStockLedger implements StockLedger {
   async append(movements: StockMovement[], events: readonly DomainEvent[] = []): Promise<void> {
     if (movements.length === 0 && events.length === 0) return;
 
-    // Fixed lock order (warehouse, sku, location) so concurrent transfers can't deadlock.
-    const ordered = [...movements].sort(
-      (a, b) =>
-        a.warehouseId.localeCompare(b.warehouseId) ||
-        a.sku.localeCompare(b.sku) ||
-        a.locationId.localeCompare(b.locationId),
-    );
-
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      // Stored first, inside the same transaction: a rejected movement below rolls it back.
-      await insertOutboxEvents(client, events);
-      for (const m of ordered) {
-        await client.query(
-          `INSERT INTO inventory.stock_movements
-             (id, warehouse_id, sku, location_id, quantity_delta, type, reason, reference_id, occurred_at,
-              created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-          [
-            m.id,
-            m.warehouseId,
-            m.sku,
-            m.locationId,
-            m.quantityDelta,
-            m.type,
-            m.reason ?? null,
-            m.referenceId ?? null,
-            m.occurredAt,
-            m.createdBy ?? null,
-          ],
-        );
-        // Update first: the CHECK (quantity >= 0) is then evaluated on the RESULTING balance.
-        // An upsert would test the proposed row (e.g. -4) before resolving the conflict.
-        const upd = await client.query<{ quantity: number }>(
-          `UPDATE inventory.stock_levels
-              SET quantity = quantity + $4, version = version + 1
-            WHERE warehouse_id = $1 AND sku = $2 AND location_id = $3
-            RETURNING quantity`,
-          [m.warehouseId, m.sku, m.locationId, m.quantityDelta],
-        );
-        let quantity: number;
-        if (upd.rowCount === 0) {
-          // No row yet: a negative first movement is a genuine overdraft.
-          if (m.quantityDelta < 0) throw new InsufficientStockError();
-          const inserted = await client.query<{ quantity: number }>(
-            `INSERT INTO inventory.stock_levels (warehouse_id, sku, location_id, quantity)
-             VALUES ($1,$2,$3,$4)
-             ON CONFLICT (warehouse_id, sku, location_id) DO UPDATE
-               SET quantity = inventory.stock_levels.quantity + EXCLUDED.quantity,
-                   version  = inventory.stock_levels.version + 1
-             RETURNING quantity`,
-            [m.warehouseId, m.sku, m.locationId, m.quantityDelta],
-          );
-          quantity = inserted.rows[0]!.quantity;
-        } else {
-          quantity = upd.rows[0]!.quantity;
-        }
-        if (m.quantityDelta < 0)
-          await this.assertAvailable(client, m.warehouseId, m.sku, m.locationId, quantity);
-      }
+      await this.appendInTransaction(client, movements, events);
       await client.query("COMMIT");
     } catch (e) {
       await client.query("ROLLBACK");
@@ -131,6 +78,71 @@ export class PgStockLedger implements StockLedger {
       throw e;
     } finally {
       client.release();
+    }
+  }
+
+  private async appendInTransaction(
+    client: PoolClient,
+    movements: StockMovement[],
+    events: readonly DomainEvent[],
+  ): Promise<void> {
+    const ordered = [...movements].sort(
+      (a, b) =>
+        a.warehouseId.localeCompare(b.warehouseId) ||
+        a.sku.localeCompare(b.sku) ||
+        a.locationId.localeCompare(b.locationId),
+    );
+    await insertOutboxEvents(client, events);
+    for (const movement of ordered) {
+      await client.query(
+        `INSERT INTO inventory.stock_movements
+           (id, warehouse_id, sku, location_id, quantity_delta, type, reason, reference_id,
+            occurred_at, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          movement.id,
+          movement.warehouseId,
+          movement.sku,
+          movement.locationId,
+          movement.quantityDelta,
+          movement.type,
+          movement.reason ?? null,
+          movement.referenceId ?? null,
+          movement.occurredAt,
+          movement.createdBy ?? null,
+        ],
+      );
+      const updated = await client.query<{ quantity: number }>(
+        `UPDATE inventory.stock_levels
+            SET quantity = quantity + $4, version = version + 1
+          WHERE warehouse_id = $1 AND sku = $2 AND location_id = $3
+          RETURNING quantity`,
+        [movement.warehouseId, movement.sku, movement.locationId, movement.quantityDelta],
+      );
+      let quantity: number;
+      if (updated.rowCount === 0) {
+        if (movement.quantityDelta < 0) throw new InsufficientStockError();
+        const inserted = await client.query<{ quantity: number }>(
+          `INSERT INTO inventory.stock_levels (warehouse_id, sku, location_id, quantity)
+           VALUES ($1,$2,$3,$4)
+           ON CONFLICT (warehouse_id, sku, location_id) DO UPDATE
+             SET quantity = inventory.stock_levels.quantity + EXCLUDED.quantity,
+                 version  = inventory.stock_levels.version + 1
+           RETURNING quantity`,
+          [movement.warehouseId, movement.sku, movement.locationId, movement.quantityDelta],
+        );
+        quantity = inserted.rows[0]!.quantity;
+      } else {
+        quantity = updated.rows[0]!.quantity;
+      }
+      if (movement.quantityDelta < 0)
+        await this.assertAvailable(
+          client,
+          movement.warehouseId,
+          movement.sku,
+          movement.locationId,
+          quantity,
+        );
     }
   }
 
@@ -290,6 +302,116 @@ export class PgStockLedger implements StockLedger {
     } finally {
       client.release();
     }
+  }
+
+  async settleReservation(
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      quantity: number;
+      orderLineId: string;
+      consumedQuantity: number;
+      pickTaskId: string;
+      createdBy: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation> {
+    const settle = async (client: PoolClient) => {
+      try {
+        return await this.settleReservationInTransaction(client, input);
+      } catch (error) {
+        if ((error as { code?: string }).code === CHECK_VIOLATION)
+          throw new InsufficientStockError();
+        throw error;
+      }
+    };
+    if (transaction) return settle(transaction);
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const reservation = await settle(client);
+      await client.query("COMMIT");
+      return reservation;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  private async settleReservationInTransaction(
+    client: PoolClient,
+    input: {
+      id: string;
+      warehouseId: string;
+      sku: string;
+      locationId: string;
+      quantity: number;
+      orderLineId: string;
+      consumedQuantity: number;
+      pickTaskId: string;
+      createdBy: string | null;
+    },
+  ): Promise<StockReservation> {
+    if (
+      !Number.isSafeInteger(input.quantity) ||
+      input.quantity < 1 ||
+      !Number.isSafeInteger(input.consumedQuantity) ||
+      input.consumedQuantity < 0 ||
+      input.consumedQuantity > input.quantity
+    )
+      throw new ReservationConflictError("invalid pick quantity");
+    const { rows } = await client.query<ReservationRow>(
+      `SELECT ${RESERVATION_COLUMNS}
+         FROM inventory.stock_reservations WHERE id = $1 FOR UPDATE`,
+      [input.id],
+    );
+    const row = rows[0];
+    if (!row) throw new ReservationNotFoundError();
+    if (
+      row.status !== "ACTIVE" ||
+      row.released_at !== null ||
+      row.consumed_at !== null ||
+      (row.expires_at !== null && row.expires_at <= new Date()) ||
+      row.warehouse_id !== input.warehouseId ||
+      row.sku !== input.sku ||
+      row.location_id !== input.locationId ||
+      row.quantity !== input.quantity ||
+      row.reference_type !== "OUTBOUND_ORDER_LINE" ||
+      row.reference_id !== input.orderLineId
+    )
+      throw new ReservationConflictError("reservation does not match the pick task");
+
+    const status = input.consumedQuantity === input.quantity ? "CONSUMED" : "RELEASED";
+    const now = new Date();
+    const { rows: updatedRows } = await client.query<ReservationRow>(
+      `UPDATE inventory.stock_reservations
+          SET status = $2, consumed_quantity = $3,
+              released_at = CASE WHEN $2 = 'RELEASED' THEN $4::timestamptz ELSE NULL END,
+              released_by = CASE WHEN $2 = 'RELEASED' THEN $5::uuid ELSE NULL END,
+              consumed_at = CASE WHEN $2 = 'CONSUMED' THEN $4::timestamptz ELSE NULL END
+        WHERE id = $1
+        RETURNING ${RESERVATION_COLUMNS}`,
+      [input.id, status, input.consumedQuantity, now, input.createdBy],
+    );
+    if (input.consumedQuantity > 0) {
+      const movement = createMovement({
+        createdBy: input.createdBy,
+        warehouseId: input.warehouseId,
+        sku: input.sku,
+        locationId: input.locationId,
+        quantityDelta: -input.consumedQuantity,
+        type: "ISSUE",
+        reason: "Outbound pick confirmed",
+        referenceId: input.pickTaskId,
+      });
+      await this.appendInTransaction(client, [movement], [stockAdjusted(movement)]);
+    }
+    return toReservation(updatedRows[0]!);
   }
 
   async activeReservationsForReference(
