@@ -1,7 +1,13 @@
 import express from "express";
 import { afterAll, describe, expect, it } from "vitest";
 import { errorHandler } from "../../apps/api/src/http.js";
-import { createOutboundModule, type OutboundMasterData } from "../../modules/outbound/index.js";
+import {
+  createOutboundModule,
+  type OutboundMasterData,
+  type OutboundStock,
+} from "../../modules/outbound/index.js";
+import { createInventoryModule, InMemoryLedger } from "../../modules/inventory/index.js";
+import { createMovement } from "../../modules/inventory/domain/stock-movement.js";
 import { closeServers, serve } from "../helpers/serve.js";
 
 afterAll(closeServers);
@@ -13,6 +19,7 @@ type ApiBody = Record<string, unknown> & {
   lines?: Array<Record<string, unknown>>;
   holds?: Array<Record<string, unknown>>;
   statusHistory?: Array<Record<string, unknown>>;
+  allocations?: Array<Record<string, unknown>>;
   items?: Array<Record<string, unknown>>;
 };
 
@@ -33,12 +40,52 @@ const masterData: OutboundMasterData = {
       : null,
 };
 
-async function start() {
+async function start(stock: Array<{ sku: string; locationId: string; quantity: number }> = []) {
+  const ledger = new InMemoryLedger();
+  await ledger.append(
+    stock.map(({ sku, locationId, quantity }) =>
+      createMovement({
+        warehouseId: WAREHOUSE,
+        sku,
+        locationId,
+        quantityDelta: quantity,
+        type: "RECEIPT",
+      }),
+    ),
+  );
+  const inventory = createInventoryModule({ ledger });
+  const outboundStock: OutboundStock = {
+    availabilityForSku: async (warehouseId, sku) =>
+      (await inventory.getAvailabilityForSku(warehouseId, sku)).map(
+        ({ locationId, available }) => ({ locationId, available }),
+      ),
+    activeReservationsForOrderLine: (warehouseId, orderLineId) =>
+      inventory.activeReservationsForReference(warehouseId, "OUTBOUND_ORDER_LINE", orderLineId),
+    reserve: async (input) => {
+      const reservation = await inventory.reserveIfAvailable({
+        ...input,
+        referenceType: "OUTBOUND_ORDER_LINE",
+        referenceId: input.orderLineId,
+        expiresAt: null,
+      });
+      return reservation
+        ? {
+            id: reservation.id,
+            locationId: reservation.locationId,
+            quantity: reservation.quantity,
+            expiresAt: reservation.expiresAt,
+          }
+        : null;
+    },
+    release: async (reservationId, by) => {
+      await inventory.releaseReservation(reservationId, by);
+    },
+  };
   const app = express();
   app.use(express.json());
-  app.use("/outbound", createOutboundModule({ masterData }).router);
+  app.use("/outbound", createOutboundModule({ masterData, stock: outboundStock }).router);
   app.use(errorHandler);
-  return serve(app);
+  return { base: await serve(app), inventory };
 }
 
 async function call(base: string, method: string, path: string, body?: unknown) {
@@ -77,7 +124,7 @@ const orderInput = (over: Record<string, unknown> = {}) => ({
 
 describe("outbound order API", () => {
   it("creates an order with address snapshots and converted line quantities", async () => {
-    const base = await start();
+    const { base } = await start();
     const created = await call(base, "POST", "/orders", orderInput());
     expect(created.status).toBe(201);
     expect(created.body).toMatchObject({
@@ -98,7 +145,7 @@ describe("outbound order API", () => {
   });
 
   it("tracks multiple holds and only reopens the order after all are released", async () => {
-    const base = await start();
+    const { base } = await start();
     await call(base, "POST", "/orders", orderInput());
     const first = await call(base, "POST", "/orders/OB-00000001/holds", {
       version: 1,
@@ -129,7 +176,7 @@ describe("outbound order API", () => {
   });
 
   it("cancels open and held orders, prevents duplicate active external refs, and validates input", async () => {
-    const base = await start();
+    const { base } = await start();
     expect((await call(base, "POST", "/orders", orderInput({ lines: [] }))).status).toBe(400);
     expect(
       (await call(base, "POST", "/orders", orderInput({ customerCode: "MISSING" }))).status,
@@ -151,8 +198,83 @@ describe("outbound order API", () => {
       "CANCELLED",
     ]);
     expect((await call(base, "POST", "/orders/OB-00000001/cancel", { version: 2 })).status).toBe(
-      422,
+      200,
     );
     expect((await call(base, "POST", "/orders", orderInput())).status).toBe(201);
+  });
+
+  it("partially allocates shortages, retries after replenishment, and releases reservations on cancellation", async () => {
+    const { base, inventory } = await start([{ sku: "WIDGET-1", locationId: "A-01", quantity: 2 }]);
+    await call(base, "POST", "/orders", orderInput());
+
+    const backordered = await call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 });
+    expect(backordered.body).toMatchObject({
+      status: "BACKORDERED",
+      version: 2,
+      allocations: [{ lineNo: 1, sku: "WIDGET-1", locationId: "A-01", quantity: 2 }],
+    });
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+
+    const firstRestock = await inventory.adjust.execute({
+      warehouseId: WAREHOUSE,
+      sku: "WIDGET-1",
+      locationId: "A-01",
+      delta: 2,
+      reason: "replenishment",
+    });
+    const secondRestock = await inventory.adjust.execute({
+      warehouseId: WAREHOUSE,
+      sku: "WIDGET-2",
+      locationId: "B-01",
+      delta: 24,
+      reason: "replenishment",
+    });
+    expect(firstRestock.ok).toBe(true);
+    expect(secondRestock.ok).toBe(true);
+
+    const allocated = await call(base, "POST", "/orders/OB-00000001/allocate", { version: 2 });
+    expect(allocated.body).toMatchObject({
+      status: "ALLOCATED",
+      version: 3,
+      allocations: [
+        { lineNo: 1, sku: "WIDGET-1", quantity: 2 },
+        { lineNo: 1, sku: "WIDGET-1", quantity: 2 },
+        { lineNo: 2, sku: "WIDGET-2", quantity: 24 },
+      ],
+    });
+    expect(allocated.body?.statusHistory?.map((change) => change.toStatus)).toEqual([
+      "OPEN",
+      "BACKORDERED",
+      "ALLOCATED",
+    ]);
+
+    const cancelled = await call(base, "POST", "/orders/OB-00000001/cancel", { version: 3 });
+    expect(cancelled.body).toMatchObject({ status: "CANCELLED", version: 4, allocations: [] });
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
+  });
+
+  it("does not reserve the same order twice when allocation requests race", async () => {
+    const { base, inventory } = await start([
+      { sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
+      { sku: "WIDGET-2", locationId: "B-01", quantity: 24 },
+    ]);
+    await call(base, "POST", "/orders", orderInput());
+
+    const results = await Promise.all([
+      call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 }),
+      call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 }),
+    ]);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+    const order = await call(base, "GET", "/orders/OB-00000001");
+    expect(order.body).toMatchObject({ status: "ALLOCATED", version: 2 });
+    expect(
+      order.body?.allocations?.reduce(
+        (total, allocation) => total + Number(allocation.quantity),
+        0,
+      ),
+    ).toBe(28);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
   });
 });

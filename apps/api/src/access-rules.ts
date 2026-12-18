@@ -126,6 +126,7 @@ export const outboundRules: Rule[] = [
     I,
   ),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/cancel", "outbound.manage", I),
+  write("POST", "/outbound/warehouses/:warehouseId/orders/:number/allocate", "outbound.manage", I),
 ];
 
 export const identityRules: Rule[] = [

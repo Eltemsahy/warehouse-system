@@ -152,7 +152,7 @@ export class PgStockLedger implements StockLedger {
          FROM (SELECT $1::uuid AS warehouse_id, $2::text AS sku, $3::text AS location_id) k
          LEFT JOIN inventory.stock_levels l USING (warehouse_id, sku, location_id)
          LEFT JOIN LATERAL (
-           SELECT SUM(quantity) AS quantity
+           SELECT SUM(quantity)::integer AS quantity
              FROM inventory.stock_reservations
             WHERE warehouse_id = k.warehouse_id AND sku = k.sku AND location_id = k.location_id
               AND status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > now())
@@ -173,7 +173,7 @@ export class PgStockLedger implements StockLedger {
               GREATEST(l.quantity - COALESCE(r.quantity, 0), 0) AS available
          FROM inventory.stock_levels l
          LEFT JOIN LATERAL (
-           SELECT SUM(quantity) AS quantity
+           SELECT SUM(quantity)::integer AS quantity
              FROM inventory.stock_reservations
             WHERE warehouse_id = l.warehouse_id AND sku = l.sku
               AND location_id = l.location_id AND status = 'ACTIVE'

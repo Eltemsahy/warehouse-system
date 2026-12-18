@@ -24,6 +24,24 @@ export function outboundRepositoryContract(
   const suite = options.skip ? describe.skip : describe;
 
   suite(`OutboundRepository contract: ${name}`, () => {
+    it("serializes allocation workflows for the same order", async () => {
+      const repository = await factory();
+      const orderId = randomUUID();
+      const steps: string[] = [];
+      await Promise.all([
+        repository.withAllocationLock(orderId, async () => {
+          steps.push("first-start");
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          steps.push("first-end");
+        }),
+        repository.withAllocationLock(orderId, async () => {
+          steps.push("second-start");
+          steps.push("second-end");
+        }),
+      ]);
+      expect(steps).toEqual(["first-start", "first-end", "second-start", "second-end"]);
+    });
+
     const audit = () => {
       const now = new Date();
       return {
@@ -279,9 +297,72 @@ export function outboundRepositoryContract(
         "ON_HOLD",
         "CANCELLED",
       ]);
+      expect(await repository.cancelOrder(created.id, cancelled.version, null)).toMatchObject({
+        status: "CANCELLED",
+        version: cancelled.version,
+      });
+    });
+
+    it("allocates through backorder with version checks and status history", async () => {
+      const repository = await factory();
+      const created = await stored(repository);
+      const backordered = await repository.changeFulfillmentStatus(
+        created.id,
+        created.version,
+        "BACKORDERED",
+        null,
+      );
+      expect(backordered).toMatchObject({
+        status: "BACKORDERED",
+        version: 2,
+        statusHistory: [
+          { toStatus: "OPEN", reason: "Order created" },
+          { fromStatus: "OPEN", toStatus: "BACKORDERED", reason: "Order backordered" },
+        ],
+      });
+      const allocated = await repository.changeFulfillmentStatus(
+        created.id,
+        backordered.version,
+        "ALLOCATED",
+        null,
+      );
+      expect(allocated).toMatchObject({
+        status: "ALLOCATED",
+        version: 3,
+        statusHistory: [
+          { toStatus: "OPEN" },
+          { toStatus: "BACKORDERED" },
+          { fromStatus: "BACKORDERED", toStatus: "ALLOCATED", reason: "Stock allocated" },
+        ],
+      });
       await expect(
-        repository.cancelOrder(created.id, cancelled.version, null),
-      ).rejects.toBeInstanceOf(RuleViolationError);
+        repository.changeFulfillmentStatus(created.id, backordered.version, "ALLOCATED", null),
+      ).rejects.toBeInstanceOf(ConflictError);
+    });
+
+    it("cancels allocated orders idempotently", async () => {
+      const repository = await factory();
+      const created = await stored(repository);
+      const allocated = await repository.changeFulfillmentStatus(
+        created.id,
+        created.version,
+        "ALLOCATED",
+        null,
+      );
+      const cancelled = await repository.cancelOrder(allocated.id, allocated.version, null);
+      expect(cancelled).toMatchObject({
+        status: "CANCELLED",
+        version: allocated.version + 1,
+      });
+      expect(cancelled.statusHistory.map((change) => change.toStatus)).toEqual([
+        "OPEN",
+        "ALLOCATED",
+        "CANCELLED",
+      ]);
+      expect(await repository.cancelOrder(cancelled.id, cancelled.version, null)).toMatchObject({
+        status: "CANCELLED",
+        version: cancelled.version,
+      });
     });
 
     it("reports missing orders and refuses holds on shipped or cancelled orders", async () => {

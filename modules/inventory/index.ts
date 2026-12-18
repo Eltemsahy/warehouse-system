@@ -5,6 +5,7 @@ import { TransferStock } from "./application/transfer-stock.js";
 import type { LedgerAuditor, StockLedger, StockReferences } from "./application/ports.js";
 import { InMemoryLedger } from "./infrastructure/in-memory-ledger.js";
 import { inventoryRoutes } from "./api/routes.js";
+import { InsufficientAvailableStockError } from "./domain/errors.js";
 
 /**
  * Events are no longer published directly: the ledger stores them in the outbox in the same
@@ -26,6 +27,14 @@ export function createInventoryModule(
     getAvailabilityForSku: (warehouseId: string, sku: string) =>
       ledger.availabilityForSku(warehouseId, sku),
     reserve: (input: Parameters<StockLedger["reserve"]>[0]) => ledger.reserve(input),
+    reserveIfAvailable: async (input: Parameters<StockLedger["reserve"]>[0]) => {
+      try {
+        return await ledger.reserve(input);
+      } catch (error) {
+        if (error instanceof InsufficientAvailableStockError) return null;
+        throw error;
+      }
+    },
     releaseReservation: (id: string, by?: string | null) => ledger.releaseReservation(id, by),
     activeReservationsForReference: (
       warehouseId: string,

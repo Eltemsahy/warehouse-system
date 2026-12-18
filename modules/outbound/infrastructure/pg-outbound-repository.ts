@@ -134,6 +134,51 @@ function translate(error: unknown): never {
 export class PgOutboundRepository implements OutboundRepository {
   constructor(private readonly pool: Pool) {}
 
+  async withAllocationLock<T>(orderId: string, work: () => Promise<T>): Promise<T> {
+    const client = await this.pool.connect();
+    const lockKey = `outbound-allocation:${orderId}`;
+    try {
+      await client.query("SELECT pg_advisory_lock(hashtextextended($1, 0))", [lockKey]);
+    } catch (error) {
+      client.release();
+      throw error;
+    }
+
+    let outcome: { value: T } | { error: unknown };
+    try {
+      outcome = { value: await work() };
+    } catch (error) {
+      outcome = { error };
+    }
+    let unlockError: unknown;
+    try {
+      const { rows } = await client.query<{ unlocked: boolean }>(
+        "SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked",
+        [lockKey],
+      );
+      if (!rows[0]?.unlocked) unlockError = new Error("failed to release outbound allocation lock");
+    } catch (error) {
+      unlockError = error;
+    }
+    client.release(
+      unlockError === undefined
+        ? undefined
+        : unlockError instanceof Error
+          ? unlockError
+          : new Error(String(unlockError)),
+    );
+    if (unlockError !== undefined) {
+      if ("error" in outcome)
+        throw new AggregateError(
+          [outcome.error, unlockError],
+          "allocation and lock cleanup failed",
+        );
+      throw unlockError;
+    }
+    if ("error" in outcome) throw outcome.error;
+    return outcome.value;
+  }
+
   async nextOrderNumber(): Promise<string> {
     const { rows } = await this.pool.query<{ number: string }>(
       "SELECT 'OB-' || lpad(nextval('outbound.order_number_seq')::text, 8, '0') AS number",
@@ -317,7 +362,8 @@ export class PgOutboundRepository implements OutboundRepository {
     by: string | null,
   ): Promise<OutboundOrderDetails> {
     return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
-      if (!["OPEN", "ON_HOLD"].includes(order.status))
+      if (order.status === "CANCELLED") return;
+      if (!["OPEN", "ON_HOLD", "ALLOCATED", "BACKORDERED"].includes(order.status))
         throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be cancelled`);
       await client.query(
         `UPDATE outbound.order_hold SET released_at = now(), released_by = $2
@@ -325,6 +371,29 @@ export class PgOutboundRepository implements OutboundRepository {
         [orderId, by],
       );
       await this.changeStatus(client, order, "CANCELLED", "Order cancelled", by, null);
+    });
+  }
+
+  async changeFulfillmentStatus(
+    orderId: string,
+    expectedVersion: number,
+    status: "ALLOCATED" | "BACKORDERED",
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
+      if (!["OPEN", "BACKORDERED"].includes(order.status))
+        throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be allocated`);
+      if (status === order.status) {
+        await this.bump(client, order, by);
+      } else {
+        await this.changeStatus(
+          client,
+          order,
+          status,
+          status === "ALLOCATED" ? "Stock allocated" : "Order backordered",
+          by,
+        );
+      }
     });
   }
 
@@ -428,6 +497,7 @@ export class PgOutboundRepository implements OutboundRepository {
       lines: lineRows.rows.map(toLine),
       statusHistory: statusRows.rows.map(toStatus),
       holds: holdRows.rows.map(toHold),
+      allocations: [],
     };
   }
 }

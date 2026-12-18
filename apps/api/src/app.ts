@@ -134,6 +134,11 @@ export function buildApp() {
 
   const locations = createLocationsModule({ repository: locationsRepository });
   const catalog = createCatalogModule({ repository: catalogRepository });
+  const inventory = createInventoryModule({
+    ledger,
+    auditor,
+    references: new MasterDataReferences(locations, catalog),
+  });
   // Access grants name warehouses: identity asks locations whether they exist (soft reference).
   const identity = createIdentityModule({
     repository: identityRepository,
@@ -160,6 +165,33 @@ export function buildApp() {
       item: async (sku) => {
         const [item, units] = await Promise.all([catalog.getItem(sku), catalog.getItemUnits(sku)]);
         return item && units ? { isActive: item.isActive, baseUom: item.baseUom, units } : null;
+      },
+    },
+    stock: {
+      availabilityForSku: async (warehouseId, sku) =>
+        (await inventory.getAvailabilityForSku(warehouseId, sku)).map(
+          ({ locationId, available }) => ({ locationId, available }),
+        ),
+      activeReservationsForOrderLine: (warehouseId, orderLineId) =>
+        inventory.activeReservationsForReference(warehouseId, "OUTBOUND_ORDER_LINE", orderLineId),
+      reserve: async (input) => {
+        const reservation = await inventory.reserveIfAvailable({
+          ...input,
+          referenceType: "OUTBOUND_ORDER_LINE",
+          referenceId: input.orderLineId,
+          expiresAt: null,
+        });
+        return reservation
+          ? {
+              id: reservation.id,
+              locationId: reservation.locationId,
+              quantity: reservation.quantity,
+              expiresAt: reservation.expiresAt,
+            }
+          : null;
+      },
+      release: async (reservationId, by) => {
+        await inventory.releaseReservation(reservationId, by);
       },
     },
   });
@@ -194,11 +226,6 @@ export function buildApp() {
 
   // Inventory only takes stock for warehouses, locations and SKUs that exist in the master
   // data, and only adds stock to active ones (P1-5). The modules meet only here.
-  const inventory = createInventoryModule({
-    ledger,
-    auditor,
-    references: new MasterDataReferences(locations, catalog),
-  });
   app.use("/inventory", inventory.router);
   app.use("/locations", locations.router);
   app.use("/catalog", catalog.router);

@@ -38,8 +38,9 @@ What exists today:
 
 What does not exist yet:
 
-- **Outbound fulfilment.** Sales-order intake, holds and cancellation are implemented; linking
-  inventory reservations to orders, allocation, waves, picking and packing remain.
+- **Outbound fulfilment.** Sales-order intake, holds, cancellation, allocation and backorder
+  handling are implemented. Wave management, picking and packing remain. Current allocation uses
+  on-hand quantities by location; lot/serial and quality-status eligibility are not yet integrated.
 - **Shipping and external integrations.** `shipping` and `integrations/` are still scaffolds.
 - **A finished frontend.** `apps/web-admin` is in early development. It is linted and built by its own CI job, but it is not covered by the root Prettier setup. `apps/mobile-scanner` is a placeholder.
 

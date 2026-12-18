@@ -20,6 +20,7 @@ export interface OrderPage {
 }
 
 export interface OutboundRepository {
+  withAllocationLock<T>(orderId: string, work: () => Promise<T>): Promise<T>;
   nextOrderNumber(): Promise<string>;
   insertOrder(order: OutboundOrder, lines: OutboundOrderLine[]): Promise<OutboundOrderDetails>;
   getOrder(warehouseId: string, number: string): Promise<OutboundOrderDetails | null>;
@@ -36,6 +37,42 @@ export interface OutboundRepository {
     expectedVersion: number,
     by: string | null,
   ): Promise<OutboundOrderDetails>;
+  changeFulfillmentStatus(
+    orderId: string,
+    expectedVersion: number,
+    status: "ALLOCATED" | "BACKORDERED",
+    by: string | null,
+  ): Promise<OutboundOrderDetails>;
+}
+
+export interface OutboundStockLocation {
+  locationId: string;
+  available: number;
+}
+
+export interface OutboundStockReservation {
+  id: string;
+  locationId: string;
+  quantity: number;
+  expiresAt: Date | null;
+}
+
+export interface OutboundStock {
+  availabilityForSku(warehouseId: string, sku: string): Promise<OutboundStockLocation[]>;
+  activeReservationsForOrderLine(
+    warehouseId: string,
+    orderLineId: string,
+  ): Promise<OutboundStockReservation[]>;
+  reserve(input: {
+    reservationKey: string;
+    warehouseId: string;
+    sku: string;
+    locationId: string;
+    quantity: number;
+    orderLineId: string;
+    createdBy: string | null;
+  }): Promise<OutboundStockReservation | null>;
+  release(reservationId: string, by: string | null): Promise<void>;
 }
 
 export interface ItemUnit {

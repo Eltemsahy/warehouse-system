@@ -72,10 +72,21 @@ export interface OrderHold {
   releasedBy: string | null;
 }
 
+export interface OrderAllocation {
+  reservationId: string;
+  lineId: string;
+  lineNo: number;
+  sku: string;
+  locationId: string;
+  quantity: number;
+  expiresAt: Date | null;
+}
+
 export type OutboundOrderDetails = OutboundOrder & {
   lines: OutboundOrderLine[];
   statusHistory: OrderStatusChange[];
   holds: OrderHold[];
+  allocations: OrderAllocation[];
 };
 
 export const ORDER_NUMBER_PATTERN = /^OB-[0-9]{8,}$/;

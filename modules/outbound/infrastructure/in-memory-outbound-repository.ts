@@ -16,7 +16,24 @@ export class InMemoryOutboundRepository implements OutboundRepository {
   private readonly lines = new Map<string, OutboundOrderLine[]>();
   private readonly history = new Map<string, OrderStatusChange[]>();
   private readonly holds = new Map<string, OrderHold[]>();
+  private readonly allocationLocks = new Map<string, Promise<void>>();
   private sequence = 0;
+
+  async withAllocationLock<T>(orderId: string, work: () => Promise<T>): Promise<T> {
+    const previous = this.allocationLocks.get(orderId) ?? Promise.resolve();
+    let release = () => {};
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.allocationLocks.set(orderId, current);
+    await previous;
+    try {
+      return await work();
+    } finally {
+      release();
+      if (this.allocationLocks.get(orderId) === current) this.allocationLocks.delete(orderId);
+    }
+  }
 
   async nextOrderNumber(): Promise<string> {
     this.sequence += 1;
@@ -116,7 +133,8 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     by: string | null,
   ): Promise<OutboundOrderDetails> {
     const order = this.requireVersion(orderId, expectedVersion);
-    if (!["OPEN", "ON_HOLD"].includes(order.status))
+    if (order.status === "CANCELLED") return this.aggregate(orderId);
+    if (!["OPEN", "ON_HOLD", "ALLOCATED", "BACKORDERED"].includes(order.status))
       throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be cancelled`);
     const now = new Date();
     for (const hold of this.holds.get(orderId)!) {
@@ -201,6 +219,30 @@ export class InMemoryOutboundRepository implements OutboundRepository {
       lines: copy(this.lines.get(orderId) ?? []),
       statusHistory: copy(this.history.get(orderId) ?? []),
       holds: copy(this.holds.get(orderId) ?? []),
+      allocations: [],
     };
+  }
+
+  async changeFulfillmentStatus(
+    orderId: string,
+    expectedVersion: number,
+    status: "ALLOCATED" | "BACKORDERED",
+    by: string | null,
+  ): Promise<OutboundOrderDetails> {
+    const order = this.requireVersion(orderId, expectedVersion);
+    if (!["OPEN", "BACKORDERED"].includes(order.status))
+      throw new RuleViolationError(`a ${order.status.toLowerCase()} order cannot be allocated`);
+    if (status === order.status) {
+      this.bump(order, by, new Date());
+    } else {
+      this.recordStatus(
+        order,
+        status,
+        status === "ALLOCATED" ? "Stock allocated" : "Order backordered",
+        by,
+        new Date(),
+      );
+    }
+    return this.aggregate(orderId);
   }
 }

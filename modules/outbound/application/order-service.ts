@@ -1,6 +1,11 @@
 import { currentActor } from "../../../shared/context/index.js";
 import { err, newId, ok, type Result } from "../../../shared/kernel/index.js";
-import { NotFoundError, RuleViolationError, OutboundError } from "../domain/errors.js";
+import {
+  ConflictError,
+  NotFoundError,
+  RuleViolationError,
+  OutboundError,
+} from "../domain/errors.js";
 import {
   MAX_BASE_QTY,
   CODE_PATTERN,
@@ -12,7 +17,13 @@ import {
   type OutboundOrderDetails,
   type OutboundOrderLine,
 } from "../domain/model.js";
-import type { OrderFilter, OrderPage, OutboundMasterData, OutboundRepository } from "./ports.js";
+import type {
+  OrderFilter,
+  OrderPage,
+  OutboundMasterData,
+  OutboundRepository,
+  OutboundStock,
+} from "./ports.js";
 
 export interface OrderLineInput {
   sku: string;
@@ -84,6 +95,7 @@ export class OrderService {
   constructor(
     private readonly repository: OutboundRepository,
     private readonly masterData: OutboundMasterData,
+    private readonly stock?: OutboundStock,
   ) {}
 
   async create(
@@ -180,7 +192,9 @@ export class OrderService {
       updatedBy: null,
       version: 1,
     };
-    return attempt(() => this.repository.insertOrder(order, lines));
+    return attempt(async () =>
+      this.withAllocations(await this.repository.insertOrder(order, lines)),
+    );
   }
 
   async get(
@@ -188,7 +202,7 @@ export class OrderService {
     number: string,
   ): Promise<Result<OutboundOrderDetails, OutboundError>> {
     const order = await this.repository.getOrder(warehouseId, number);
-    return order ? ok(order) : err(new NotFoundError("order"));
+    return order ? ok(await this.withAllocations(order)) : err(new NotFoundError("order"));
   }
 
   list(filter: OrderFilter): Promise<OrderPage> {
@@ -217,7 +231,9 @@ export class OrderService {
       releasedAt: null,
       releasedBy: null,
     };
-    return attempt(() => this.repository.addHold(found.value.id, hold, version));
+    return attempt(async () =>
+      this.withAllocations(await this.repository.addHold(found.value.id, hold, version)),
+    );
   }
 
   async releaseHold(
@@ -228,8 +244,10 @@ export class OrderService {
   ): Promise<Result<OutboundOrderDetails, OutboundError>> {
     const found = await this.get(warehouseId, number);
     if (!found.ok) return found;
-    return attempt(() =>
-      this.repository.releaseHold(found.value.id, holdId, version, currentActor()),
+    return attempt(async () =>
+      this.withAllocations(
+        await this.repository.releaseHold(found.value.id, holdId, version, currentActor()),
+      ),
     );
   }
 
@@ -240,8 +258,187 @@ export class OrderService {
   ): Promise<Result<OutboundOrderDetails, OutboundError>> {
     const found = await this.get(warehouseId, number);
     if (!found.ok) return found;
-    if (!["OPEN", "ON_HOLD"].includes(found.value.status))
-      return violation(`a ${found.value.status.toLowerCase()} order cannot be cancelled`);
-    return attempt(() => this.repository.cancelOrder(found.value.id, version, currentActor()));
+    return this.repository.withAllocationLock(found.value.id, async () => {
+      const current = await this.get(warehouseId, number);
+      if (!current.ok) return current;
+      if (
+        !["OPEN", "ON_HOLD", "ALLOCATED", "BACKORDERED", "CANCELLED"].includes(current.value.status)
+      )
+        return violation(`a ${current.value.status.toLowerCase()} order cannot be cancelled`);
+      return attempt(async () => {
+        const cancelled = await this.repository.cancelOrder(
+          current.value.id,
+          version,
+          currentActor(),
+        );
+        if (this.stock) await this.releaseOrderReservations(cancelled);
+        return this.withAllocations(cancelled);
+      });
+    });
+  }
+
+  async allocate(
+    warehouseId: string,
+    number: string,
+    version: number,
+  ): Promise<Result<OutboundOrderDetails, OutboundError>> {
+    const found = await this.repository.getOrder(warehouseId, number);
+    if (!found) return err(new NotFoundError("order"));
+    if (!this.stock) return violation("inventory reservations are not configured");
+    return this.repository.withAllocationLock(found.id, async () => {
+      const current = await this.get(warehouseId, number);
+      if (!current.ok) return current;
+      return this.allocateLocked(current.value, version);
+    });
+  }
+
+  private async allocateLocked(
+    order: OutboundOrderDetails,
+    version: number,
+  ): Promise<Result<OutboundOrderDetails, OutboundError>> {
+    const stock = this.stock;
+    if (!stock) return violation("inventory reservations are not configured");
+    if (order.version !== version)
+      return err(
+        new ConflictError(
+          `the order was changed by someone else (expected version ${version}, found ${order.version})`,
+        ),
+      );
+    if (order.status === "ALLOCATED") return ok(order);
+    if (!["OPEN", "BACKORDERED"].includes(order.status))
+      return violation(`a ${order.status.toLowerCase()} order cannot be allocated`);
+    const createdReservationIds: string[] = [];
+    let targetStatus: "ALLOCATED" | "BACKORDERED" | undefined;
+    let statusChangeAttempted = false;
+    let updated: OutboundOrderDetails;
+    try {
+      for (const line of order.lines) {
+        const existing = await stock.activeReservationsForOrderLine(order.warehouseId, line.id);
+        let remaining =
+          line.orderedBaseQty -
+          existing.reduce((total, reservation) => total + reservation.quantity, 0);
+        if (remaining <= 0) continue;
+
+        const locations = (await stock.availabilityForSku(order.warehouseId, line.sku))
+          .filter((location) => Number.isSafeInteger(location.available) && location.available > 0)
+          .sort((a, b) => a.locationId.localeCompare(b.locationId));
+        for (const location of locations) {
+          if (remaining <= 0) break;
+          const quantity = Math.min(remaining, location.available);
+          const reservation = await stock.reserve({
+            reservationKey: newId(),
+            warehouseId: order.warehouseId,
+            sku: line.sku,
+            locationId: location.locationId,
+            quantity,
+            orderLineId: line.id,
+            createdBy: currentActor(),
+          });
+          if (!reservation) continue;
+          if (reservation.quantity !== quantity)
+            throw new Error("inventory returned a reservation with an unexpected quantity");
+          createdReservationIds.push(reservation.id);
+          remaining -= reservation.quantity;
+        }
+      }
+
+      const allocated = await Promise.all(
+        order.lines.map(async (line) => {
+          const reservations = await stock.activeReservationsForOrderLine(
+            order.warehouseId,
+            line.id,
+          );
+          return (
+            reservations.reduce((total, reservation) => total + reservation.quantity, 0) >=
+            line.orderedBaseQty
+          );
+        }),
+      );
+      targetStatus = allocated.every(Boolean) ? "ALLOCATED" : "BACKORDERED";
+      statusChangeAttempted = true;
+      updated = await this.repository.changeFulfillmentStatus(
+        order.id,
+        version,
+        targetStatus,
+        currentActor(),
+      );
+    } catch (error) {
+      if (statusChangeAttempted && targetStatus) {
+        let persisted: OutboundOrderDetails | null;
+        try {
+          persisted = await this.repository.getOrder(order.warehouseId, order.number);
+        } catch (reconcileError) {
+          throw new AggregateError(
+            [error, reconcileError],
+            "allocation outcome is unknown; reservations were retained for safety",
+            { cause: reconcileError },
+          );
+        }
+        if (persisted?.version === version + 1 && persisted.status === targetStatus)
+          return ok(await this.withAllocations(persisted));
+      }
+      const cleanupErrors: unknown[] = [];
+      for (const id of createdReservationIds.reverse()) {
+        try {
+          await stock.release(id, currentActor());
+        } catch (cleanupError) {
+          cleanupErrors.push(cleanupError);
+        }
+      }
+      if (cleanupErrors.length > 0)
+        throw new AggregateError(
+          cleanupErrors,
+          "allocation failed and one or more new reservations could not be released",
+          { cause: error },
+        );
+      if (error instanceof OutboundError) return err(error);
+      throw error;
+    }
+    return ok(await this.withAllocations(updated));
+  }
+
+  private async withAllocations(order: OutboundOrderDetails): Promise<OutboundOrderDetails> {
+    const stock = this.stock;
+    if (!stock) return { ...order, allocations: order.allocations ?? [] };
+    if (
+      order.status !== "ALLOCATED" &&
+      order.status !== "BACKORDERED" &&
+      !(
+        order.status === "ON_HOLD" &&
+        ["ALLOCATED", "BACKORDERED"].includes(order.statusBeforeHold ?? "")
+      )
+    )
+      return { ...order, allocations: [] };
+    const allocations = (
+      await Promise.all(
+        order.lines.map(async (line) => {
+          const reservations = await stock.activeReservationsForOrderLine(
+            order.warehouseId,
+            line.id,
+          );
+          return reservations.map((reservation) => ({
+            reservationId: reservation.id,
+            lineId: line.id,
+            lineNo: line.lineNo,
+            sku: line.sku,
+            locationId: reservation.locationId,
+            quantity: reservation.quantity,
+            expiresAt: reservation.expiresAt,
+          }));
+        }),
+      )
+    ).flat();
+    return { ...order, allocations };
+  }
+
+  private async releaseOrderReservations(order: OutboundOrderDetails): Promise<void> {
+    const stock = this.stock;
+    if (!stock) return;
+    for (const line of order.lines) {
+      const reservations = await stock.activeReservationsForOrderLine(order.warehouseId, line.id);
+      for (const reservation of reservations) {
+        await stock.release(reservation.id, currentActor());
+      }
+    }
   }
 }
