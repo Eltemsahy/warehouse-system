@@ -4,6 +4,9 @@ import type {
   OutboundOrder,
   OutboundOrderDetails,
   OutboundOrderLine,
+  PickTask,
+  PickWave,
+  PickWaveDetails,
 } from "../domain/model.js";
 
 export interface OrderFilter {
@@ -17,6 +20,23 @@ export interface OrderFilter {
 export interface OrderPage {
   items: OutboundOrder[];
   nextAfter: string | null;
+}
+
+export interface PickWaveFilter {
+  warehouseId: string;
+  after?: string;
+  limit: number;
+}
+
+export interface PickWavePage {
+  items: PickWave[];
+  nextAfter: string | null;
+}
+
+export interface PickWaveOrderVersion {
+  orderId: string;
+  orderNumber: string;
+  expectedVersion: number;
 }
 
 export interface OutboundRepository {
@@ -43,6 +63,14 @@ export interface OutboundRepository {
     status: "ALLOCATED" | "BACKORDERED",
     by: string | null,
   ): Promise<OutboundOrderDetails>;
+  nextPickWaveNumber(): Promise<string>;
+  createPickWave(
+    wave: PickWave,
+    orders: PickWaveOrderVersion[],
+    tasks: PickTask[],
+  ): Promise<PickWaveDetails>;
+  getPickWave(warehouseId: string, number: string): Promise<PickWaveDetails | null>;
+  listPickWaves(filter: PickWaveFilter): Promise<PickWavePage>;
 }
 
 export interface OutboundStockLocation {

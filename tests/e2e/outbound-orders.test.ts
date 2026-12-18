@@ -21,6 +21,8 @@ type ApiBody = Record<string, unknown> & {
   statusHistory?: Array<Record<string, unknown>>;
   allocations?: Array<Record<string, unknown>>;
   items?: Array<Record<string, unknown>>;
+  orders?: Array<Record<string, unknown>>;
+  pickList?: Array<Record<string, unknown>>;
 };
 
 const WAREHOUSE = "11111111-1111-4111-8111-111111111111";
@@ -276,5 +278,77 @@ describe("outbound order API", () => {
     ).toBe(28);
     expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
     expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+  });
+
+  it("releases fully allocated orders into a wave with a persisted location-sorted pick list", async () => {
+    const { base } = await start([
+      { sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
+      { sku: "WIDGET-2", locationId: "B-01", quantity: 24 },
+    ]);
+    await call(base, "POST", "/orders", orderInput());
+    const allocated = await call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 });
+    expect(allocated.body?.status).toBe("ALLOCATED");
+
+    const released = await call(base, "POST", "/waves", {
+      orderNumbers: ["OB-00000001"],
+    });
+    expect(released.status).toBe(201);
+    expect(released.body).toMatchObject({
+      number: "WV-00000001",
+      status: "RELEASED",
+      orders: [{ number: "OB-00000001" }],
+      pickList: [
+        { orderNumber: "OB-00000001", lineNo: 1, sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
+        {
+          orderNumber: "OB-00000001",
+          lineNo: 2,
+          sku: "WIDGET-2",
+          locationId: "B-01",
+          quantity: 24,
+        },
+      ],
+    });
+    const picking = await call(base, "GET", "/orders/OB-00000001");
+    expect(picking.body).toMatchObject({
+      status: "PICKING",
+      version: 3,
+      statusHistory: [{ toStatus: "OPEN" }, { toStatus: "ALLOCATED" }, { toStatus: "PICKING" }],
+    });
+    expect(picking.body?.allocations).toHaveLength(2);
+    expect((await call(base, "GET", "/waves")).body?.items).toMatchObject([
+      { number: "WV-00000001", status: "RELEASED" },
+    ]);
+    expect(
+      (await call(base, "GET", "/waves/WV-00000001")).body?.pickList?.map(
+        ({ locationId }) => locationId,
+      ),
+    ).toEqual(["A-01", "B-01"]);
+    expect(
+      (
+        await call(base, "POST", "/waves", {
+          orderNumbers: ["OB-00000001"],
+        })
+      ).status,
+    ).toBe(422);
+  });
+
+  it("rejects a mixed eligible and ineligible wave without changing any order", async () => {
+    const { base } = await start([
+      { sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
+      { sku: "WIDGET-2", locationId: "B-01", quantity: 24 },
+    ]);
+    await call(base, "POST", "/orders", orderInput());
+    await call(base, "POST", "/orders", orderInput({ externalRef: "WEB-4712" }));
+    await call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 });
+
+    const rejected = await call(base, "POST", "/waves", {
+      orderNumbers: ["OB-00000001", "OB-00000002"],
+    });
+    expect(rejected.status).toBe(422);
+    expect((await call(base, "GET", "/orders/OB-00000001")).body).toMatchObject({
+      status: "ALLOCATED",
+      version: 2,
+    });
+    expect((await call(base, "GET", "/waves")).body?.items).toEqual([]);
   });
 });

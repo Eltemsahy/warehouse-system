@@ -2,18 +2,23 @@ import { Router, type Response } from "express";
 import { z } from "zod";
 import type { Result } from "../../../shared/kernel/index.js";
 import type { OrderService } from "../application/order-service.js";
+import type { PickWaveService } from "../application/pick-wave-service.js";
 import { ConflictError, NotFoundError, type OutboundError } from "../domain/errors.js";
 import {
   ORDER_NUMBER_PATTERN,
   ORDER_STATUSES,
   type OutboundOrder,
   type OutboundOrderDetails,
+  PICK_WAVE_NUMBER_PATTERN,
 } from "../domain/model.js";
 
 const warehouseId = z.string().uuid();
 const number = z
   .string()
   .regex(ORDER_NUMBER_PATTERN, "must be an order number such as OB-00000001");
+const waveNumber = z
+  .string()
+  .regex(PICK_WAVE_NUMBER_PATTERN, "must be a pick wave number such as WV-00000001");
 const params = z.object({ warehouseId, number });
 const lineInput = z
   .object({
@@ -64,6 +69,14 @@ const listQuery = z
   })
   .strict();
 const holdParams = params.extend({ holdId: z.string().uuid() });
+const pickWaveParams = z.object({ warehouseId, waveNumber });
+const createPickWave = z.object({ orderNumbers: z.array(number).min(1).max(100) }).strict();
+const pickWaveListQuery = z
+  .object({
+    after: waveNumber.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
 
 function statusOf(error: OutboundError): number {
   if (error instanceof NotFoundError) return 404;
@@ -108,7 +121,7 @@ const presentOrder = (order: OutboundOrderDetails) => ({
   allocations: order.allocations,
 });
 
-export function outboundRoutes(orders: OrderService) {
+export function outboundRoutes(orders: OrderService, waves: PickWaveService) {
   const router = Router();
 
   router.post("/warehouses/:warehouseId/orders", async (req, res) => {
@@ -210,6 +223,42 @@ export function outboundRoutes(orders: OrderService) {
       ),
       200,
       presentOrder,
+    );
+  });
+
+  router.post("/warehouses/:warehouseId/waves", async (req, res) => {
+    const path = z.object({ warehouseId }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = createPickWave.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await waves.create(path.data.warehouseId.toLowerCase(), body.data.orderNumbers),
+      201,
+      (value) => value,
+    );
+  });
+
+  router.get("/warehouses/:warehouseId/waves", async (req, res) => {
+    const path = z.object({ warehouseId }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const query = pickWaveListQuery.safeParse(req.query);
+    if (!query.success) return res.status(400).json(query.error.flatten());
+    const page = await waves.list({
+      warehouseId: path.data.warehouseId.toLowerCase(),
+      ...query.data,
+    });
+    return res.json({ items: page.items, nextAfter: page.nextAfter });
+  });
+
+  router.get("/warehouses/:warehouseId/waves/:waveNumber", async (req, res) => {
+    const path = pickWaveParams.safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    return send(
+      res,
+      await waves.get(path.data.warehouseId.toLowerCase(), path.data.waveNumber),
+      200,
+      (value) => value,
     );
   });
 

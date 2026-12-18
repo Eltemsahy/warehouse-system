@@ -1,6 +1,7 @@
 // PUBLIC INTERFACE of the outbound module. Export only what other modules may use.
 import { outboundRoutes } from "./api/routes.js";
 import { OrderService } from "./application/order-service.js";
+import { PickWaveService } from "./application/pick-wave-service.js";
 import type { OutboundMasterData, OutboundRepository, OutboundStock } from "./application/ports.js";
 import { InMemoryOutboundRepository } from "./infrastructure/in-memory-outbound-repository.js";
 
@@ -13,7 +14,8 @@ export function createOutboundModule(deps: {
 }) {
   const repository = deps.repository ?? new InMemoryOutboundRepository();
   const orders = new OrderService(repository, deps.masterData, deps.stock);
-  return { router: outboundRoutes(orders), orders };
+  const waves = new PickWaveService(repository, orders);
+  return { router: outboundRoutes(orders, waves), orders, waves };
 }
 
 export type { OutboundMasterData, OutboundRepository, OutboundStock } from "./application/ports.js";

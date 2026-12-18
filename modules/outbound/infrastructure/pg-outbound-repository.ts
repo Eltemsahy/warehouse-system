@@ -1,6 +1,12 @@
 import type { Pool, PoolClient } from "pg";
 import { newId } from "../../../shared/kernel/index.js";
-import type { OrderFilter, OrderPage, OutboundRepository } from "../application/ports.js";
+import type {
+  OrderFilter,
+  OrderPage,
+  OutboundRepository,
+  PickWaveFilter,
+  PickWaveOrderVersion,
+} from "../application/ports.js";
 import { ConflictError, NotFoundError, RuleViolationError } from "../domain/errors.js";
 import type {
   OrderHold,
@@ -8,6 +14,10 @@ import type {
   OutboundOrder,
   OutboundOrderDetails,
   OutboundOrderLine,
+  PickTask,
+  PickWave,
+  PickWaveDetails,
+  PickWaveOrder,
 } from "../domain/model.js";
 
 interface OrderRow {
@@ -58,6 +68,37 @@ interface HoldRow {
   created_by: string | null;
   released_at: Date | null;
   released_by: string | null;
+}
+
+interface PickWaveRow {
+  id: string;
+  warehouse_id: string;
+  number: string;
+  status: "RELEASED";
+  created_at: Date;
+  created_by: string | null;
+}
+
+interface PickWaveOrderRow {
+  id: string;
+  number: string;
+  customer_code: string;
+  required_ship_date: string | null;
+}
+
+interface PickTaskRow {
+  id: string;
+  wave_id: string;
+  order_id: string;
+  order_number: string;
+  order_line_id: string;
+  line_no: number;
+  reservation_id: string;
+  sku: string;
+  location_id: string;
+  quantity: number;
+  picked_quantity: number;
+  status: "OPEN" | "COMPLETE";
 }
 
 const ORDER_COLUMNS = `id, warehouse_id, number, customer_code, external_ref, status,
@@ -114,6 +155,37 @@ const toHold = (row: HoldRow): OrderHold => ({
   releasedBy: row.released_by,
 });
 
+const toPickWave = (row: PickWaveRow): PickWave => ({
+  id: row.id,
+  number: row.number,
+  warehouseId: row.warehouse_id,
+  status: row.status,
+  createdAt: row.created_at,
+  createdBy: row.created_by,
+});
+
+const toPickWaveOrder = (row: PickWaveOrderRow): PickWaveOrder => ({
+  id: row.id,
+  number: row.number,
+  customerCode: row.customer_code,
+  requiredShipDate: row.required_ship_date,
+});
+
+const toPickTask = (row: PickTaskRow): PickTask => ({
+  id: row.id,
+  waveId: row.wave_id,
+  orderId: row.order_id,
+  orderNumber: row.order_number,
+  orderLineId: row.order_line_id,
+  lineNo: row.line_no,
+  reservationId: row.reservation_id,
+  sku: row.sku,
+  locationId: row.location_id,
+  quantity: row.quantity,
+  pickedQuantity: row.picked_quantity,
+  status: row.status,
+});
+
 const first = <T>(rows: T[]): T => {
   const row = rows[0];
   if (!row) throw new Error("expected the statement to return a row");
@@ -129,6 +201,19 @@ function translate(error: unknown): never {
   if (pgError.code === "23503") throw new RuleViolationError("a referenced row does not exist");
   if (pgError.code === "23514") throw new RuleViolationError("a value is out of range");
   throw error;
+}
+
+function translatePickWaveError(error: unknown): never {
+  const pgError = error as { code?: string; constraint?: string };
+  if (pgError.code === "23505") {
+    if (pgError.constraint === "pick_wave_order_order_id_key")
+      throw new RuleViolationError("an order can belong to only one pick wave");
+    if (pgError.constraint?.startsWith("pick_wave"))
+      throw new ConflictError("pick wave already exists");
+    if (pgError.constraint?.startsWith("pick_task"))
+      throw new RuleViolationError("pick task already exists or is duplicated");
+  }
+  return translate(error);
 }
 
 export class PgOutboundRepository implements OutboundRepository {
@@ -182,6 +267,13 @@ export class PgOutboundRepository implements OutboundRepository {
   async nextOrderNumber(): Promise<string> {
     const { rows } = await this.pool.query<{ number: string }>(
       "SELECT 'OB-' || lpad(nextval('outbound.order_number_seq')::text, 8, '0') AS number",
+    );
+    return first(rows).number;
+  }
+
+  async nextPickWaveNumber(): Promise<string> {
+    const { rows } = await this.pool.query<{ number: string }>(
+      "SELECT 'WV-' || lpad(nextval('outbound.pick_wave_number_seq')::text, 8, '0') AS number",
     );
     return first(rows).number;
   }
@@ -397,6 +489,194 @@ export class PgOutboundRepository implements OutboundRepository {
     });
   }
 
+  async createPickWave(
+    wave: PickWave,
+    orders: PickWaveOrderVersion[],
+    tasks: PickTask[],
+  ): Promise<PickWaveDetails> {
+    if (orders.length === 0 || tasks.length === 0)
+      throw new RuleViolationError("a pick wave needs allocated orders and pick tasks");
+    const orderIds = orders.map((order) => order.orderId);
+    if (new Set(orderIds).size !== orderIds.length)
+      throw new RuleViolationError("an order can only be listed once in a pick wave");
+
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query<OrderRow>(
+        `SELECT ${ORDER_COLUMNS} FROM outbound.sales_order
+         WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE`,
+        [orderIds],
+      );
+      const currentOrders = new Map(rows.map((row) => [row.id, toOrder(row)]));
+      for (const assignment of orders) {
+        const order = currentOrders.get(assignment.orderId);
+        if (!order) throw new NotFoundError("order");
+        if (order.number !== assignment.orderNumber || order.warehouseId !== wave.warehouseId)
+          throw new RuleViolationError("an order does not belong to this warehouse");
+        if (order.version !== assignment.expectedVersion)
+          throw new ConflictError(
+            `the order was changed by someone else (expected version ${assignment.expectedVersion}, found ${order.version})`,
+          );
+        if (order.status !== "ALLOCATED")
+          throw new RuleViolationError("only allocated orders can enter a pick wave");
+      }
+
+      const activeHolds = await client.query<{ order_id: string }>(
+        `SELECT DISTINCT order_id FROM outbound.order_hold
+         WHERE order_id = ANY($1::uuid[]) AND released_at IS NULL`,
+        [orderIds],
+      );
+      if (activeHolds.rowCount)
+        throw new RuleViolationError("an order with active holds cannot enter a pick wave");
+
+      const { rows: lineRows } = await client.query<LineRow>(
+        `SELECT id, order_id, line_no, sku, uom, ordered_qty, ordered_base_qty, created_at, created_by
+         FROM outbound.sales_order_line WHERE order_id = ANY($1::uuid[])`,
+        [orderIds],
+      );
+      const orderLines = new Map<string, LineRow[]>();
+      for (const line of lineRows) {
+        const lines = orderLines.get(line.order_id) ?? [];
+        lines.push(line);
+        orderLines.set(line.order_id, lines);
+      }
+      const taskIds = new Set<string>();
+      const reservations = new Set<string>();
+      const taskQuantities = new Map<string, number>();
+      for (const task of tasks) {
+        const order = currentOrders.get(task.orderId);
+        const line = orderLines
+          .get(task.orderId)
+          ?.find((candidate) => candidate.id === task.orderLineId);
+        if (
+          !order ||
+          task.waveId !== wave.id ||
+          task.orderNumber !== order.number ||
+          !line ||
+          task.lineNo !== line.line_no ||
+          task.sku !== line.sku ||
+          !Number.isSafeInteger(task.quantity) ||
+          task.quantity < 1 ||
+          !task.locationId ||
+          task.pickedQuantity !== 0 ||
+          task.status !== "OPEN" ||
+          taskIds.has(task.id) ||
+          reservations.has(task.reservationId)
+        )
+          throw new RuleViolationError("pick task does not match an allocated order line");
+        taskIds.add(task.id);
+        reservations.add(task.reservationId);
+        const key = `${task.orderId}:${task.orderLineId}`;
+        taskQuantities.set(key, (taskQuantities.get(key) ?? 0) + task.quantity);
+      }
+      for (const orderId of currentOrders.keys()) {
+        for (const line of orderLines.get(orderId) ?? []) {
+          if (taskQuantities.get(`${orderId}:${line.id}`) !== line.ordered_base_qty)
+            throw new RuleViolationError("pick tasks must cover each order line exactly");
+        }
+      }
+
+      await client.query(
+        `INSERT INTO outbound.pick_wave (id, warehouse_id, number, status, created_at, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [wave.id, wave.warehouseId, wave.number, wave.status, wave.createdAt, wave.createdBy],
+      );
+      for (const assignment of orders) {
+        const order = currentOrders.get(assignment.orderId);
+        if (!order) throw new NotFoundError("order");
+        await client.query(
+          `INSERT INTO outbound.pick_wave_order (wave_id, order_id, order_number)
+           VALUES ($1, $2, $3)`,
+          [wave.id, order.id, order.number],
+        );
+        await client.query(
+          `UPDATE outbound.sales_order
+           SET status = 'PICKING', status_before_hold = NULL, updated_at = now(),
+               updated_by = $2, version = version + 1
+           WHERE id = $1`,
+          [order.id, wave.createdBy],
+        );
+        await client.query(
+          `INSERT INTO outbound.order_status_history
+           (id, order_id, from_status, to_status, reason, changed_at, changed_by)
+           VALUES ($1, $2, 'ALLOCATED', 'PICKING', 'Pick wave released', $3, $4)`,
+          [newId(), order.id, wave.createdAt, wave.createdBy],
+        );
+      }
+      for (const task of tasks) {
+        await client.query(
+          `INSERT INTO outbound.pick_task
+           (id, wave_id, order_id, order_line_id, reservation_id, order_number, line_no,
+            sku, location_id, quantity, picked_quantity, status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+          [
+            task.id,
+            task.waveId,
+            task.orderId,
+            task.orderLineId,
+            task.reservationId,
+            task.orderNumber,
+            task.lineNo,
+            task.sku,
+            task.locationId,
+            task.quantity,
+            task.pickedQuantity,
+            task.status,
+          ],
+        );
+      }
+      const details = await this.aggregatePickWave(client, wave.id);
+      await client.query("COMMIT");
+      return details;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      return translatePickWaveError(error);
+    } finally {
+      client.release();
+    }
+  }
+
+  async getPickWave(warehouseId: string, number: string): Promise<PickWaveDetails | null> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      const { rows } = await client.query<PickWaveRow>(
+        `SELECT id, warehouse_id, number, status, created_at, created_by
+         FROM outbound.pick_wave WHERE warehouse_id = $1 AND number = $2`,
+        [warehouseId, number],
+      );
+      if (!rows[0]) {
+        await client.query("COMMIT");
+        return null;
+      }
+      const details = await this.aggregatePickWave(client, rows[0].id);
+      await client.query("COMMIT");
+      return details;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listPickWaves(filter: PickWaveFilter) {
+    const { rows } = await this.pool.query<PickWaveRow>(
+      `SELECT id, warehouse_id, number, status, created_at, created_by
+       FROM outbound.pick_wave
+       WHERE warehouse_id = $1 AND ($2::text IS NULL OR number > $2)
+       ORDER BY number LIMIT $3`,
+      [filter.warehouseId, filter.after ?? null, filter.limit + 1],
+    );
+    const hasMore = rows.length > filter.limit;
+    const pageRows = hasMore ? rows.slice(0, filter.limit) : rows;
+    return {
+      items: pageRows.map(toPickWave),
+      nextAfter: hasMore ? (pageRows[pageRows.length - 1]?.number ?? null) : null,
+    };
+  }
+
   private async updateTransaction(
     orderId: string,
     expectedVersion: number,
@@ -498,6 +778,41 @@ export class PgOutboundRepository implements OutboundRepository {
       statusHistory: statusRows.rows.map(toStatus),
       holds: holdRows.rows.map(toHold),
       allocations: [],
+    };
+  }
+
+  private async aggregatePickWave(
+    db: Pick<Pool, "query"> | PoolClient,
+    waveId: string,
+  ): Promise<PickWaveDetails> {
+    const { rows: waveRows } = await db.query<PickWaveRow>(
+      `SELECT id, warehouse_id, number, status, created_at, created_by
+       FROM outbound.pick_wave WHERE id = $1`,
+      [waveId],
+    );
+    const waveRow = waveRows[0];
+    if (!waveRow) throw new NotFoundError("pick wave");
+    const [orderRows, taskRows] = await Promise.all([
+      db.query<PickWaveOrderRow>(
+        `SELECT o.id, p.order_number AS number, o.customer_code,
+                o.required_ship_date::text AS required_ship_date
+         FROM outbound.pick_wave_order p
+         JOIN outbound.sales_order o ON o.id = p.order_id
+         WHERE p.wave_id = $1 ORDER BY p.order_number`,
+        [waveId],
+      ),
+      db.query<PickTaskRow>(
+        `SELECT id, wave_id, order_id, order_number, order_line_id, line_no, reservation_id,
+                sku, location_id, quantity, picked_quantity, status
+         FROM outbound.pick_task WHERE wave_id = $1
+         ORDER BY location_id, sku, order_number, line_no`,
+        [waveId],
+      ),
+    ]);
+    return {
+      ...toPickWave(waveRow),
+      orders: orderRows.rows.map(toPickWaveOrder),
+      pickList: taskRows.rows.map(toPickTask),
     };
   }
 }

@@ -403,9 +403,10 @@ export class OrderService {
     if (
       order.status !== "ALLOCATED" &&
       order.status !== "BACKORDERED" &&
+      order.status !== "PICKING" &&
       !(
         order.status === "ON_HOLD" &&
-        ["ALLOCATED", "BACKORDERED"].includes(order.statusBeforeHold ?? "")
+        ["ALLOCATED", "BACKORDERED", "PICKING"].includes(order.statusBeforeHold ?? "")
       )
     )
       return { ...order, allocations: [] };

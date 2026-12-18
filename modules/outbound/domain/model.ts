@@ -82,6 +82,44 @@ export interface OrderAllocation {
   expiresAt: Date | null;
 }
 
+export const PICK_WAVE_NUMBER_PATTERN = /^WV-[0-9]{8,}$/;
+
+export interface PickWave {
+  id: string;
+  number: string;
+  warehouseId: string;
+  status: "RELEASED";
+  createdAt: Date;
+  createdBy: string | null;
+}
+
+export interface PickWaveOrder {
+  id: string;
+  number: string;
+  customerCode: string;
+  requiredShipDate: string | null;
+}
+
+export interface PickTask {
+  id: string;
+  waveId: string;
+  orderId: string;
+  orderNumber: string;
+  orderLineId: string;
+  lineNo: number;
+  reservationId: string;
+  sku: string;
+  locationId: string;
+  quantity: number;
+  pickedQuantity: number;
+  status: "OPEN" | "COMPLETE";
+}
+
+export interface PickWaveDetails extends PickWave {
+  orders: PickWaveOrder[];
+  pickList: PickTask[];
+}
+
 export type OutboundOrderDetails = OutboundOrder & {
   lines: OutboundOrderLine[];
   statusHistory: OrderStatusChange[];

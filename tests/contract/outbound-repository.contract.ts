@@ -10,6 +10,8 @@ import type {
   OrderHold,
   OutboundOrder,
   OutboundOrderLine,
+  PickTask,
+  PickWave,
 } from "../../modules/outbound/domain/model.js";
 
 type RepoFactory = () => OutboundRepository | Promise<OutboundRepository>;
@@ -363,6 +365,85 @@ export function outboundRepositoryContract(
         status: "CANCELLED",
         version: cancelled.version,
       });
+    });
+
+    it("releases a pick wave atomically and persists a stable pick list", async () => {
+      const repository = await factory();
+      const created = await stored(repository, { warehouseId: randomUUID() }, 1);
+      const allocated = await repository.changeFulfillmentStatus(
+        created.id,
+        created.version,
+        "ALLOCATED",
+        null,
+      );
+      const wave: PickWave = {
+        id: randomUUID(),
+        number: await repository.nextPickWaveNumber(),
+        warehouseId: allocated.warehouseId,
+        status: "RELEASED",
+        createdAt: new Date(),
+        createdBy: null,
+      };
+      const task: PickTask = {
+        id: randomUUID(),
+        waveId: wave.id,
+        orderId: allocated.id,
+        orderNumber: allocated.number,
+        orderLineId: allocated.lines[0]!.id,
+        lineNo: 1,
+        reservationId: randomUUID(),
+        sku: allocated.lines[0]!.sku,
+        locationId: "A-01",
+        quantity: allocated.lines[0]!.orderedBaseQty,
+        pickedQuantity: 0,
+        status: "OPEN",
+      };
+      const released = await repository.createPickWave(
+        wave,
+        [
+          {
+            orderId: allocated.id,
+            orderNumber: allocated.number,
+            expectedVersion: allocated.version,
+          },
+        ],
+        [task],
+      );
+
+      expect(released).toMatchObject({
+        id: wave.id,
+        number: wave.number,
+        status: "RELEASED",
+        orders: [{ id: allocated.id, number: allocated.number }],
+        pickList: [task],
+      });
+      expect(
+        (await repository.getOrder(allocated.warehouseId, allocated.number))?.statusHistory,
+      ).toMatchObject([
+        { toStatus: "OPEN" },
+        { toStatus: "ALLOCATED" },
+        { fromStatus: "ALLOCATED", toStatus: "PICKING", reason: "Pick wave released" },
+      ]);
+      expect(await repository.getPickWave(allocated.warehouseId, wave.number)).toMatchObject({
+        id: wave.id,
+        pickList: [task],
+      });
+      expect(
+        await repository.listPickWaves({ warehouseId: allocated.warehouseId, limit: 1 }),
+      ).toMatchObject({ items: [{ id: wave.id }], nextAfter: null });
+      await expect(
+        repository.createPickWave(
+          { ...wave, id: randomUUID(), number: await repository.nextPickWaveNumber() },
+          [
+            {
+              orderId: allocated.id,
+              orderNumber: allocated.number,
+              expectedVersion: allocated.version + 1,
+            },
+          ],
+          [{ ...task, id: randomUUID(), waveId: randomUUID() }],
+        ),
+      ).rejects.toBeInstanceOf(RuleViolationError);
     });
 
     it("reports missing orders and refuses holds on shipped or cancelled orders", async () => {

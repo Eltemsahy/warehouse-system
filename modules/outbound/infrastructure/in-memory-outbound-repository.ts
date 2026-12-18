@@ -1,4 +1,9 @@
-import type { OrderFilter, OrderPage, OutboundRepository } from "../application/ports.js";
+import type {
+  OrderFilter,
+  OrderPage,
+  OutboundRepository,
+  PickWaveFilter,
+} from "../application/ports.js";
 import { ConflictError, NotFoundError, RuleViolationError } from "../domain/errors.js";
 import type {
   OrderHold,
@@ -6,6 +11,10 @@ import type {
   OutboundOrder,
   OutboundOrderDetails,
   OutboundOrderLine,
+  PickTask,
+  PickWave,
+  PickWaveDetails,
+  PickWaveOrder,
 } from "../domain/model.js";
 import { newId } from "../../../shared/kernel/index.js";
 
@@ -17,7 +26,12 @@ export class InMemoryOutboundRepository implements OutboundRepository {
   private readonly history = new Map<string, OrderStatusChange[]>();
   private readonly holds = new Map<string, OrderHold[]>();
   private readonly allocationLocks = new Map<string, Promise<void>>();
+  private readonly waves = new Map<string, PickWave>();
+  private readonly waveOrders = new Map<string, PickWaveOrder[]>();
+  private readonly pickTasks = new Map<string, PickTask[]>();
+  private readonly orderWaves = new Map<string, string>();
   private sequence = 0;
+  private waveSequence = 0;
 
   async withAllocationLock<T>(orderId: string, work: () => Promise<T>): Promise<T> {
     const previous = this.allocationLocks.get(orderId) ?? Promise.resolve();
@@ -38,6 +52,11 @@ export class InMemoryOutboundRepository implements OutboundRepository {
   async nextOrderNumber(): Promise<string> {
     this.sequence += 1;
     return `OB-${String(this.sequence).padStart(8, "0")}`;
+  }
+
+  async nextPickWaveNumber(): Promise<string> {
+    this.waveSequence += 1;
+    return `WV-${String(this.waveSequence).padStart(8, "0")}`;
   }
 
   async insertOrder(
@@ -244,5 +263,125 @@ export class InMemoryOutboundRepository implements OutboundRepository {
       );
     }
     return this.aggregate(orderId);
+  }
+
+  async createPickWave(
+    wave: PickWave,
+    orders: Array<{ orderId: string; orderNumber: string; expectedVersion: number }>,
+    tasks: PickTask[],
+  ): Promise<PickWaveDetails> {
+    if (
+      this.waves.has(wave.id) ||
+      [...this.waves.values()].some((row) => row.number === wave.number)
+    )
+      throw new ConflictError("pick wave already exists");
+    if (orders.length === 0 || tasks.length === 0)
+      throw new RuleViolationError("a pick wave needs allocated orders and pick tasks");
+
+    const members = new Map<string, OutboundOrder>();
+    for (const assignment of orders) {
+      if (members.has(assignment.orderId) || this.orderWaves.has(assignment.orderId))
+        throw new RuleViolationError("an order can belong to only one pick wave");
+      const order = this.orders.get(assignment.orderId);
+      if (!order) throw new NotFoundError("order");
+      if (order.number !== assignment.orderNumber || order.warehouseId !== wave.warehouseId)
+        throw new RuleViolationError("an order does not belong to this warehouse");
+      if (order.version !== assignment.expectedVersion)
+        throw new ConflictError(
+          `the order was changed by someone else (expected version ${assignment.expectedVersion}, found ${order.version})`,
+        );
+      if (order.status !== "ALLOCATED")
+        throw new RuleViolationError("only allocated orders can enter a pick wave");
+      if (this.holds.get(order.id)?.some((hold) => hold.releasedAt === null))
+        throw new RuleViolationError("an order with active holds cannot enter a pick wave");
+      members.set(order.id, order);
+    }
+
+    const taskIds = new Set<string>();
+    const reservations = new Set<string>();
+    const taskQuantities = new Map<string, number>();
+    for (const task of tasks) {
+      const order = members.get(task.orderId);
+      const line = this.lines
+        .get(task.orderId)
+        ?.find((candidate) => candidate.id === task.orderLineId);
+      if (
+        !order ||
+        task.waveId !== wave.id ||
+        task.orderNumber !== order.number ||
+        !line ||
+        line.sku !== task.sku ||
+        line.lineNo !== task.lineNo ||
+        !Number.isSafeInteger(task.quantity) ||
+        task.quantity < 1 ||
+        !task.locationId ||
+        task.pickedQuantity !== 0 ||
+        task.status !== "OPEN" ||
+        taskIds.has(task.id) ||
+        reservations.has(task.reservationId)
+      )
+        throw new RuleViolationError("pick task does not match an allocated order line");
+      taskIds.add(task.id);
+      reservations.add(task.reservationId);
+      const key = `${task.orderId}:${task.orderLineId}`;
+      taskQuantities.set(key, (taskQuantities.get(key) ?? 0) + task.quantity);
+    }
+    for (const orderId of members.keys()) {
+      for (const line of this.lines.get(orderId) ?? []) {
+        if (taskQuantities.get(`${orderId}:${line.id}`) !== line.orderedBaseQty)
+          throw new RuleViolationError("pick tasks must cover each order line exactly");
+      }
+    }
+
+    const now = new Date();
+    this.waves.set(wave.id, copy(wave));
+    this.waveOrders.set(
+      wave.id,
+      [...members.values()].map((order) => ({
+        id: order.id,
+        number: order.number,
+        customerCode: order.customerCode,
+        requiredShipDate: order.requiredShipDate,
+      })),
+    );
+    this.pickTasks.set(wave.id, copy(tasks));
+    for (const order of members.values()) {
+      this.orderWaves.set(order.id, wave.id);
+      this.recordStatus(order, "PICKING", "Pick wave released", wave.createdBy, now);
+    }
+    return this.aggregateWave(wave.id);
+  }
+
+  async getPickWave(warehouseId: string, number: string): Promise<PickWaveDetails | null> {
+    const wave = [...this.waves.values()].find(
+      (candidate) => candidate.warehouseId === warehouseId && candidate.number === number,
+    );
+    return wave ? this.aggregateWave(wave.id) : null;
+  }
+
+  async listPickWaves(filter: PickWaveFilter) {
+    const rows = [...this.waves.values()]
+      .filter((wave) => wave.warehouseId === filter.warehouseId)
+      .filter((wave) => filter.after === undefined || wave.number > filter.after)
+      .sort((a, b) => a.number.localeCompare(b.number));
+    const items = rows.slice(0, filter.limit).map(copy);
+    const last = items[items.length - 1];
+    return { items, nextAfter: rows.length > filter.limit && last ? last.number : null };
+  }
+
+  private aggregateWave(waveId: string): PickWaveDetails {
+    const wave = this.waves.get(waveId);
+    if (!wave) throw new NotFoundError("pick wave");
+    return {
+      ...copy(wave),
+      orders: copy(this.waveOrders.get(waveId) ?? []),
+      pickList: copy(this.pickTasks.get(waveId) ?? []).sort(
+        (a, b) =>
+          a.locationId.localeCompare(b.locationId) ||
+          a.sku.localeCompare(b.sku) ||
+          a.orderNumber.localeCompare(b.orderNumber) ||
+          a.lineNo - b.lineNo,
+      ),
+    };
   }
 }
