@@ -58,6 +58,13 @@ const version = z.number().int().min(1);
 const holdInput = z.object({ version, reason: z.string().min(1).max(200) }).strict();
 const cancelInput = z.object({ version }).strict();
 const allocateInput = z.object({ version }).strict();
+const shipInput = z
+  .object({
+    version,
+    carrier: z.string().min(1).max(100),
+    tracking: z.string().max(100).nullable().optional(),
+  })
+  .strict();
 const listQuery = z
   .object({
     status: z.enum(ORDER_STATUSES).optional(),
@@ -129,6 +136,7 @@ const presentOrder = (order: OutboundOrderDetails) => ({
   statusHistory: order.statusHistory,
   holds: order.holds,
   allocations: order.allocations,
+  shipment: order.shipment,
 });
 
 export function outboundRoutes(orders: OrderService, waves: PickWaveService) {
@@ -227,6 +235,22 @@ export function outboundRoutes(orders: OrderService, waves: PickWaveService) {
     return send(
       res,
       await orders.pack(path.data.warehouseId.toLowerCase(), path.data.number, body.data.version),
+      200,
+      presentOrder,
+    );
+  });
+
+  router.post("/warehouses/:warehouseId/orders/:number/ship", async (req, res) => {
+    const path = z.object({ warehouseId, number }).safeParse(req.params);
+    if (!path.success) return res.status(400).json(path.error.flatten());
+    const body = shipInput.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return send(
+      res,
+      await orders.ship(path.data.warehouseId.toLowerCase(), path.data.number, body.data.version, {
+        carrier: body.data.carrier,
+        tracking: body.data.tracking,
+      }),
       200,
       presentOrder,
     );

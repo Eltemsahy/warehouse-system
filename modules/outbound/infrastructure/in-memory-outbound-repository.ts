@@ -16,6 +16,7 @@ import type {
   PickWaveDetails,
   PickWaveOrder,
   PickTaskConfirmationContext,
+  OutboundShipment,
 } from "../domain/model.js";
 import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import { newId } from "../../../shared/kernel/index.js";
@@ -27,6 +28,7 @@ export class InMemoryOutboundRepository implements OutboundRepository {
   private readonly lines = new Map<string, OutboundOrderLine[]>();
   private readonly history = new Map<string, OrderStatusChange[]>();
   private readonly holds = new Map<string, OrderHold[]>();
+  private readonly shipments = new Map<string, OutboundShipment>();
   private readonly allocationLocks = new Map<string, Promise<void>>();
   private readonly waves = new Map<string, PickWave>();
   private readonly waveOrders = new Map<string, PickWaveOrder[]>();
@@ -182,6 +184,28 @@ export class InMemoryOutboundRepository implements OutboundRepository {
     return this.aggregate(orderId);
   }
 
+  async shipOrder(
+    orderId: string,
+    expectedVersion: number,
+    shipment: OutboundShipment,
+  ): Promise<OutboundOrderDetails> {
+    const order = this.requireVersion(orderId, expectedVersion);
+    if (order.status !== "PACKED")
+      throw new RuleViolationError("only packed orders can be shipped");
+    if (shipment.orderId !== orderId || this.shipments.has(orderId))
+      throw new RuleViolationError("shipment does not match the packed order");
+    this.shipments.set(orderId, copy(shipment));
+    this.recordStatus(
+      order,
+      "SHIPPED",
+      "Order shipped",
+      shipment.shippedBy,
+      shipment.shippedAt,
+      null,
+    );
+    return this.aggregate(orderId);
+  }
+
   private requireVersion(orderId: string, expectedVersion: number): OutboundOrder {
     const order = this.orders.get(orderId);
     if (!order) throw new NotFoundError("order");
@@ -255,6 +279,7 @@ export class InMemoryOutboundRepository implements OutboundRepository {
       statusHistory: copy(this.history.get(orderId) ?? []),
       holds: copy(this.holds.get(orderId) ?? []),
       allocations: [],
+      shipment: copy(this.shipments.get(orderId) ?? null),
     };
   }
 

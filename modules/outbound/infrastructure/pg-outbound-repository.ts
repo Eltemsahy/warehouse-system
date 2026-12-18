@@ -20,6 +20,7 @@ import type {
   PickWaveDetails,
   PickWaveOrder,
   PickTaskConfirmationContext,
+  OutboundShipment,
 } from "../domain/model.js";
 
 interface OrderRow {
@@ -71,6 +72,15 @@ interface HoldRow {
   created_by: string | null;
   released_at: Date | null;
   released_by: string | null;
+}
+
+interface ShipmentRow {
+  id: string;
+  order_id: string;
+  carrier: string;
+  tracking: string | null;
+  shipped_at: Date;
+  shipped_by: string | null;
 }
 
 interface PickWaveRow {
@@ -158,6 +168,15 @@ const toHold = (row: HoldRow): OrderHold => ({
   createdBy: row.created_by,
   releasedAt: row.released_at,
   releasedBy: row.released_by,
+});
+
+const toShipment = (row: ShipmentRow): OutboundShipment => ({
+  id: row.id,
+  orderId: row.order_id,
+  carrier: row.carrier,
+  tracking: row.tracking,
+  shippedAt: row.shipped_at,
+  shippedBy: row.shipped_by,
 });
 
 const toPickWave = (row: PickWaveRow): PickWave => ({
@@ -490,6 +509,32 @@ export class PgOutboundRepository implements OutboundRepository {
       if (order.status !== "PICKED")
         throw new RuleViolationError("only fully picked orders can be packed");
       await this.changeStatus(client, order, "PACKED", "Order packed", by, null);
+    });
+  }
+
+  async shipOrder(
+    orderId: string,
+    expectedVersion: number,
+    shipment: OutboundShipment,
+  ): Promise<OutboundOrderDetails> {
+    return this.updateTransaction(orderId, expectedVersion, async (client, order) => {
+      if (order.status !== "PACKED")
+        throw new RuleViolationError("only packed orders can be shipped");
+      if (shipment.orderId !== orderId)
+        throw new RuleViolationError("shipment does not match the packed order");
+      await client.query(
+        `INSERT INTO outbound.shipment (id, order_id, carrier, tracking, shipped_at, shipped_by)
+         VALUES ($1, $2, $3, $4, $5, $6)`,
+        [
+          shipment.id,
+          shipment.orderId,
+          shipment.carrier,
+          shipment.tracking,
+          shipment.shippedAt,
+          shipment.shippedBy,
+        ],
+      );
+      await this.changeStatus(client, order, "SHIPPED", "Order shipped", shipment.shippedBy, null);
     });
   }
 
@@ -962,12 +1007,18 @@ export class PgOutboundRepository implements OutboundRepository {
        FROM outbound.order_hold WHERE order_id = $1 ORDER BY created_at, id`,
       [orderId],
     );
+    const shipmentRows = await db.query<ShipmentRow>(
+      `SELECT id, order_id, carrier, tracking, shipped_at, shipped_by
+         FROM outbound.shipment WHERE order_id = $1`,
+      [orderId],
+    );
     return {
       ...toOrder(orderRow),
       lines: lineRows.rows.map(toLine),
       statusHistory: statusRows.rows.map(toStatus),
       holds: holdRows.rows.map(toHold),
       allocations: [],
+      shipment: shipmentRows.rows[0] ? toShipment(shipmentRows.rows[0]) : null,
     };
   }
 

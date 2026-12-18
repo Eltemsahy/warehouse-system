@@ -123,6 +123,9 @@ describe("the rule table", () => {
     expect(need("POST", "/outbound/warehouses/w/orders/OB-00000001/pack")).toBe(
       "outbound.pack @warehouse",
     );
+    expect(need("POST", "/outbound/warehouses/w/orders/OB-00000001/ship")).toBe(
+      "outbound.ship @warehouse",
+    );
     expect(need("POST", "/locations/warehouses")).toBe("locations.manage");
     expect(need("PATCH", "/catalog/items/SKU-1")).toBe("catalog.manage");
     expect(need("PUT", "/identity/users/u/roles/ADMIN")).toBe("identity.access.manage");

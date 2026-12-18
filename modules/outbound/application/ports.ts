@@ -4,6 +4,7 @@ import type {
   OutboundOrder,
   OutboundOrderDetails,
   OutboundOrderLine,
+  OutboundShipment,
   PickTask,
   PickWave,
   PickWaveDetails,
@@ -63,6 +64,11 @@ export interface OutboundRepository {
     orderId: string,
     expectedVersion: number,
     by: string | null,
+  ): Promise<OutboundOrderDetails>;
+  shipOrder(
+    orderId: string,
+    expectedVersion: number,
+    shipment: OutboundShipment,
   ): Promise<OutboundOrderDetails>;
   changeFulfillmentStatus(
     orderId: string,

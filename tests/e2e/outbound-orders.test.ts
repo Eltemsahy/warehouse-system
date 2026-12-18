@@ -178,6 +178,14 @@ describe("outbound order API", () => {
       statusHistory: [{ fromStatus: null, toStatus: "OPEN" }],
     });
     expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 1 })).status).toBe(422);
+    expect(
+      (
+        await call(base, "POST", "/orders/OB-00000001/ship", {
+          version: 1,
+          carrier: "Local Courier",
+        })
+      ).status,
+    ).toBe(422);
     expect((await call(base, "GET", "/orders/OB-00000001")).body?.number).toBe("OB-00000001");
     expect((await call(base, "GET", "/orders?customerCode=ACME")).body?.items).toHaveLength(1);
   });
@@ -420,6 +428,44 @@ describe("outbound order API", () => {
     expect(releasedHold.body).toMatchObject({ status: "PICKED", version: 7 });
     const packed = await call(base, "POST", "/orders/OB-00000001/pack", { version: 7 });
     expect(packed.body).toMatchObject({ status: "PACKED", version: 8 });
+    expect(
+      (
+        await call(base, "POST", "/orders/OB-00000001/ship", {
+          version: 8,
+          carrier: "   ",
+        })
+      ).status,
+    ).toBe(422);
+    const shipmentInput = {
+      version: 8,
+      carrier: "Local Courier",
+      tracking: "LC-123456",
+    };
+    const shipped = await call(base, "POST", "/orders/OB-00000001/ship", shipmentInput, {
+      "Idempotency-Key": "ship-order-once",
+    });
+    expect(shipped.body).toMatchObject({
+      status: "SHIPPED",
+      version: 9,
+      shipment: { carrier: "Local Courier", tracking: "LC-123456" },
+    });
+    const shipmentReplay = await call(base, "POST", "/orders/OB-00000001/ship", shipmentInput, {
+      "Idempotency-Key": "ship-order-once",
+    });
+    expect(shipmentReplay.replayed).toBe(true);
+    expect(shipmentReplay.body).toEqual(shipped.body);
+    expect((await call(base, "GET", "/orders/OB-00000001")).body).toMatchObject({
+      status: "SHIPPED",
+      shipment: { carrier: "Local Courier", tracking: "LC-123456" },
+    });
+    expect(
+      (
+        await call(base, "POST", "/orders/OB-00000001/ship", {
+          version: 9,
+          carrier: "Local Courier",
+        })
+      ).status,
+    ).toBe(422);
     expect((await call(base, "POST", "/orders/OB-00000001/pack", { version: 8 })).status).toBe(422);
     expect(
       (

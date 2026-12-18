@@ -488,6 +488,48 @@ export function outboundRepositoryContract(
       ).rejects.toBeInstanceOf(RuleViolationError);
     });
 
+    it("records carrier details when shipping a packed order", async () => {
+      const repository = await factory();
+      const open = await stored(repository);
+      const shipment = {
+        id: randomUUID(),
+        orderId: open.id,
+        carrier: "Local Courier",
+        tracking: "LC-123456",
+        shippedAt: new Date(),
+        shippedBy: null,
+      };
+      await expect(repository.shipOrder(open.id, open.version, shipment)).rejects.toBeInstanceOf(
+        RuleViolationError,
+      );
+
+      const packed = await stored(repository, { status: "PACKED" }, 1);
+      const shipped = await repository.shipOrder(packed.id, packed.version, {
+        ...shipment,
+        orderId: packed.id,
+      });
+      expect(shipped).toMatchObject({
+        status: "SHIPPED",
+        version: packed.version + 1,
+        shipment: {
+          orderId: packed.id,
+          carrier: "Local Courier",
+          tracking: "LC-123456",
+        },
+        statusHistory: [
+          { fromStatus: null, toStatus: "PACKED" },
+          { fromStatus: "PACKED", toStatus: "SHIPPED", reason: "Order shipped" },
+        ],
+      });
+      await expect(
+        repository.shipOrder(shipped.id, shipped.version, {
+          ...shipment,
+          id: randomUUID(),
+          orderId: packed.id,
+        }),
+      ).rejects.toBeInstanceOf(RuleViolationError);
+    });
+
     it("reports missing orders and refuses holds on shipped or cancelled orders", async () => {
       const repository = await factory();
       await expect(repository.cancelOrder(randomUUID(), 1, null)).rejects.toBeInstanceOf(

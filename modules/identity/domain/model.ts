@@ -127,6 +127,7 @@ export const PERMISSIONS: readonly Permission[] = [
   "outbound.manage",
   "outbound.pick",
   "outbound.pack",
+  "outbound.ship",
 ].map(permission);
 
 const role = (
@@ -165,6 +166,7 @@ export const SYSTEM_ROLES: readonly Role[] = [
       "outbound.manage",
       "outbound.pick",
       "outbound.pack",
+      "outbound.ship",
       "locations.read",
       "locations.manage",
       "catalog.read",
@@ -206,6 +208,7 @@ export const SYSTEM_ROLES: readonly Role[] = [
     "inventory.read",
     "outbound.read",
     "outbound.pack",
+    "outbound.ship",
   ]),
 ].sort((a, b) => (a.code < b.code ? -1 : 1));
 

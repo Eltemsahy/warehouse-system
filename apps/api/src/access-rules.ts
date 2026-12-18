@@ -127,6 +127,7 @@ export const outboundRules: Rule[] = [
   ),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/cancel", "outbound.manage", I),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/pack", "outbound.pack", I),
+  write("POST", "/outbound/warehouses/:warehouseId/orders/:number/ship", "outbound.ship", I),
   write("POST", "/outbound/warehouses/:warehouseId/orders/:number/allocate", "outbound.manage", I),
   write("POST", "/outbound/warehouses/:warehouseId/waves", "outbound.manage", I),
   get("/outbound/warehouses/:warehouseId/waves", "outbound.read", I),

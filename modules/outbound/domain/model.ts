@@ -53,6 +53,15 @@ export interface OutboundOrderLine {
   createdBy: string | null;
 }
 
+export interface OutboundShipment {
+  id: string;
+  orderId: string;
+  carrier: string;
+  tracking: string | null;
+  shippedAt: Date;
+  shippedBy: string | null;
+}
+
 export interface OrderStatusChange {
   id: string;
   orderId: string;
@@ -133,6 +142,7 @@ export type OutboundOrderDetails = OutboundOrder & {
   statusHistory: OrderStatusChange[];
   holds: OrderHold[];
   allocations: OrderAllocation[];
+  shipment: OutboundShipment | null;
 };
 
 export const ORDER_NUMBER_PATTERN = /^OB-[0-9]{8,}$/;

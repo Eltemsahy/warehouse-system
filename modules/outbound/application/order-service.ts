@@ -16,6 +16,7 @@ import {
   type OutboundOrder,
   type OutboundOrderDetails,
   type OutboundOrderLine,
+  type OutboundShipment,
 } from "../domain/model.js";
 import type {
   OrderFilter,
@@ -291,6 +292,32 @@ export class OrderService {
     if (!found.ok) return found;
     if (found.value.status !== "PICKED") return violation("only fully picked orders can be packed");
     return attempt(() => this.repository.packOrder(found.value.id, version, currentActor()));
+  }
+
+  async ship(
+    warehouseId: string,
+    number: string,
+    version: number,
+    input: { carrier: string; tracking?: string | null },
+  ): Promise<Result<OutboundOrderDetails, OutboundError>> {
+    const found = await this.get(warehouseId, number);
+    if (!found.ok) return found;
+    if (found.value.status !== "PACKED") return violation("only packed orders can be shipped");
+    const carrier = input.carrier.trim();
+    const tracking = input.tracking?.trim() || null;
+    if (carrier.length < 1 || carrier.length > 100)
+      return violation("carrier must be 1 to 100 characters");
+    if (tracking !== null && tracking.length > 100)
+      return violation("tracking number must be 1 to 100 characters");
+    const shipment: OutboundShipment = {
+      id: newId(),
+      orderId: found.value.id,
+      carrier,
+      tracking,
+      shippedAt: new Date(),
+      shippedBy: currentActor(),
+    };
+    return attempt(() => this.repository.shipOrder(found.value.id, version, shipment));
   }
 
   async allocate(
