@@ -1,0 +1,301 @@
+import { randomUUID } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import type { OutboundRepository } from "../../modules/outbound/application/ports.js";
+import {
+  ConflictError,
+  NotFoundError,
+  RuleViolationError,
+} from "../../modules/outbound/domain/errors.js";
+import type {
+  OrderHold,
+  OutboundOrder,
+  OutboundOrderLine,
+} from "../../modules/outbound/domain/model.js";
+
+type RepoFactory = () => OutboundRepository | Promise<OutboundRepository>;
+const unique = () => randomUUID().replace(/-/g, "").slice(0, 12);
+
+/** Every outbound repository adapter must pass this same suite. */
+export function outboundRepositoryContract(
+  name: string,
+  factory: RepoFactory,
+  options: { skip?: boolean } = {},
+) {
+  const suite = options.skip ? describe.skip : describe;
+
+  suite(`OutboundRepository contract: ${name}`, () => {
+    const audit = () => {
+      const now = new Date();
+      return {
+        createdAt: now,
+        updatedAt: now,
+        createdBy: null,
+        updatedBy: null,
+        version: 1,
+      };
+    };
+
+    async function order(
+      repository: OutboundRepository,
+      overrides: Partial<OutboundOrder> = {},
+    ): Promise<OutboundOrder> {
+      return {
+        id: randomUUID(),
+        warehouseId: randomUUID(),
+        number: await repository.nextOrderNumber(),
+        customerCode: `CUS-${unique()}`,
+        externalRef: null,
+        status: "OPEN",
+        statusBeforeHold: null,
+        shipTo: {
+          lines: ["12 Test Street"],
+          city: "Cairo",
+          region: null,
+          postal: null,
+          country: "EG",
+        },
+        billTo: null,
+        requiredShipDate: null,
+        ...audit(),
+        ...overrides,
+      };
+    }
+
+    const line = (
+      orderId: string,
+      lineNo: number,
+      overrides: Partial<OutboundOrderLine> = {},
+    ): OutboundOrderLine => ({
+      id: randomUUID(),
+      orderId,
+      lineNo,
+      sku: `SKU-${unique()}`,
+      uom: "EA",
+      orderedQty: 3,
+      orderedBaseQty: 3,
+      createdAt: new Date(),
+      createdBy: null,
+      ...overrides,
+    });
+
+    const hold = (orderId: string, reason: string): OrderHold => ({
+      id: randomUUID(),
+      orderId,
+      reason,
+      createdAt: new Date(),
+      createdBy: null,
+      releasedAt: null,
+      releasedBy: null,
+    });
+
+    async function stored(
+      repository: OutboundRepository,
+      overrides: Partial<OutboundOrder> = {},
+      lineCount = 2,
+    ) {
+      const created = await order(repository, overrides);
+      return repository.insertOrder(
+        created,
+        Array.from({ length: lineCount }, (_, index) => line(created.id, index + 1)),
+      );
+    }
+
+    it("generates increasing outbound order numbers", async () => {
+      const repository = await factory();
+      const numbers = [
+        await repository.nextOrderNumber(),
+        await repository.nextOrderNumber(),
+        await repository.nextOrderNumber(),
+      ];
+      for (const number of numbers) expect(/^OB-\d{8,}$/.test(number)).toBe(true);
+      expect(Number(numbers[1]?.slice(3))).toBeGreaterThan(Number(numbers[0]?.slice(3)));
+      expect(Number(numbers[2]?.slice(3))).toBeGreaterThan(Number(numbers[1]?.slice(3)));
+    });
+
+    it("stores order details, lines, snapshots and initial status history", async () => {
+      const repository = await factory();
+      const created = await order(repository, {
+        customerCode: "ACME",
+        externalRef: "WEB-4711",
+        requiredShipDate: "2026-12-31",
+        shipTo: {
+          lines: ["Warehouse Road"],
+          city: "Cairo",
+          region: "Cairo",
+          postal: "11511",
+          country: "EG",
+        },
+        billTo: {
+          lines: ["Accounts Road"],
+          city: "Giza",
+          region: null,
+          postal: null,
+          country: "EG",
+        },
+      });
+      const saved = await repository.insertOrder(created, [
+        line(created.id, 1, {
+          sku: "WIDGET-1",
+          uom: "CS",
+          orderedQty: 2,
+          orderedBaseQty: 24,
+        }),
+        line(created.id, 2, { sku: "WIDGET-2" }),
+      ]);
+
+      expect(saved).toMatchObject({
+        id: created.id,
+        warehouseId: created.warehouseId,
+        number: created.number,
+        customerCode: "ACME",
+        externalRef: "WEB-4711",
+        status: "OPEN",
+        version: 1,
+        shipTo: created.shipTo,
+        billTo: created.billTo,
+        requiredShipDate: "2026-12-31",
+        statusHistory: [{ fromStatus: null, toStatus: "OPEN", reason: "Order created" }],
+      });
+      expect(
+        saved.lines.map(({ lineNo, sku, uom, orderedQty, orderedBaseQty }) => [
+          lineNo,
+          sku,
+          uom,
+          orderedQty,
+          orderedBaseQty,
+        ]),
+      ).toEqual([
+        [1, "WIDGET-1", "CS", 2, 24],
+        [2, "WIDGET-2", "EA", 3, 3],
+      ]);
+      expect((await repository.getOrder(created.warehouseId, created.number))?.id).toBe(created.id);
+    });
+
+    it("looks up by warehouse and lists by status/customer with stable keyset pages", async () => {
+      const repository = await factory();
+      const warehouseId = randomUUID();
+      const customerCode = `CUS-${unique()}`;
+      const first = await stored(repository, { warehouseId, customerCode });
+      const second = await stored(repository, { warehouseId, customerCode: `CUS-${unique()}` });
+      const third = await stored(repository, { warehouseId, customerCode });
+      await repository.cancelOrder(third.id, 1, null);
+      await stored(repository); // another warehouse
+
+      expect(await repository.getOrder(randomUUID(), first.number)).toBeNull();
+      expect(await repository.getOrder(warehouseId, "OB-99999999")).toBeNull();
+      const page = await repository.listOrders({ warehouseId, limit: 2 });
+      expect(page.items.map((row) => row.number)).toEqual([first.number, second.number]);
+      expect(page.nextAfter).toBe(second.number);
+      const remainder = await repository.listOrders({
+        warehouseId,
+        limit: 2,
+        after: second.number,
+        customerCode,
+        status: "CANCELLED",
+      });
+      expect(remainder.items.map((row) => row.number)).toEqual([third.number]);
+      expect(remainder.nextAfter).toBeNull();
+    });
+
+    it("enforces external-reference uniqueness within a warehouse and customer, freeing it on cancellation", async () => {
+      const repository = await factory();
+      const warehouseId = randomUUID();
+      const customerCode = `CUS-${unique()}`;
+      const externalRef = `WEB-${unique()}`;
+      const first = await stored(repository, { warehouseId, customerCode, externalRef });
+      const duplicate = await order(repository, { warehouseId, customerCode, externalRef });
+      await expect(
+        repository.insertOrder(duplicate, [line(duplicate.id, 1)]),
+      ).rejects.toBeInstanceOf(ConflictError);
+      expect(await repository.getOrder(warehouseId, duplicate.number)).toBeNull();
+
+      await stored(repository, { warehouseId, customerCode: `CUS-${unique()}`, externalRef });
+      await stored(repository, { warehouseId: randomUUID(), customerCode, externalRef });
+      await stored(repository, { warehouseId, customerCode, externalRef: null });
+      await stored(repository, { warehouseId, customerCode, externalRef: null });
+
+      await repository.cancelOrder(first.id, first.version, null);
+      await stored(repository, { warehouseId, customerCode, externalRef });
+    });
+
+    it("adds multiple holds, restores the prior fulfillment status, and enforces versions", async () => {
+      const repository = await factory();
+      const created = await stored(repository, { status: "ALLOCATED" });
+      const firstHold = hold(created.id, "Address review");
+      const held = await repository.addHold(created.id, firstHold, created.version);
+      expect(held).toMatchObject({
+        status: "ON_HOLD",
+        statusBeforeHold: "ALLOCATED",
+        version: 2,
+      });
+      const secondHold = hold(created.id, "Payment review");
+      const twiceHeld = await repository.addHold(created.id, secondHold, held.version);
+      expect(twiceHeld.version).toBe(3);
+
+      await expect(
+        repository.releaseHold(created.id, firstHold.id, held.version, null),
+      ).rejects.toBeInstanceOf(ConflictError);
+      const partlyReleased = await repository.releaseHold(
+        created.id,
+        firstHold.id,
+        twiceHeld.version,
+        null,
+      );
+      expect(partlyReleased).toMatchObject({ status: "ON_HOLD", version: 4 });
+      const released = await repository.releaseHold(
+        created.id,
+        secondHold.id,
+        partlyReleased.version,
+        null,
+      );
+      expect(released).toMatchObject({
+        status: "ALLOCATED",
+        statusBeforeHold: null,
+        version: 5,
+      });
+      expect(released.statusHistory.map((change) => change.toStatus)).toEqual([
+        "ALLOCATED",
+        "ON_HOLD",
+        "ALLOCATED",
+      ]);
+      await expect(
+        repository.releaseHold(created.id, secondHold.id, released.version, null),
+      ).rejects.toBeInstanceOf(NotFoundError);
+    });
+
+    it("cancels an open order, releases active holds, and appends the status change", async () => {
+      const repository = await factory();
+      const created = await stored(repository);
+      const held = await repository.addHold(created.id, hold(created.id, "Review"), 1);
+      const cancelled = await repository.cancelOrder(created.id, held.version, null);
+      expect(cancelled).toMatchObject({
+        status: "CANCELLED",
+        statusBeforeHold: null,
+        version: 3,
+      });
+      expect(cancelled.holds[0]?.releasedAt).toBeInstanceOf(Date);
+      expect(cancelled.statusHistory.map((change) => change.toStatus)).toEqual([
+        "OPEN",
+        "ON_HOLD",
+        "CANCELLED",
+      ]);
+      await expect(
+        repository.cancelOrder(created.id, cancelled.version, null),
+      ).rejects.toBeInstanceOf(RuleViolationError);
+    });
+
+    it("reports missing orders and refuses holds on shipped or cancelled orders", async () => {
+      const repository = await factory();
+      await expect(repository.cancelOrder(randomUUID(), 1, null)).rejects.toBeInstanceOf(
+        NotFoundError,
+      );
+      await expect(
+        repository.releaseHold(randomUUID(), randomUUID(), 1, null),
+      ).rejects.toBeInstanceOf(NotFoundError);
+      const shipped = await stored(repository, { status: "SHIPPED" });
+      await expect(
+        repository.addHold(shipped.id, hold(shipped.id, "Review"), shipped.version),
+      ).rejects.toBeInstanceOf(RuleViolationError);
+    });
+  });
+}

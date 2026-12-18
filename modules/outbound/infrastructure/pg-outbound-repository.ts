@@ -192,8 +192,8 @@ export class PgOutboundRepository implements OutboundRepository {
       await client.query(
         `INSERT INTO outbound.order_status_history
          (id, order_id, from_status, to_status, reason, changed_at, changed_by)
-         VALUES ($1, $2, NULL, 'OPEN', 'Order created', $3, $4)`,
-        [newId(), order.id, order.createdAt, order.createdBy],
+         VALUES ($1, $2, NULL, $3, 'Order created', $4, $5)`,
+        [newId(), order.id, order.status, order.createdAt, order.createdBy],
       );
       const details = await this.aggregate(client, order.id);
       await client.query("COMMIT");
