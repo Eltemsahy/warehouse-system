@@ -370,7 +370,7 @@ describe("outbound order API", () => {
     expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
   });
 
-  it("releases fully allocated orders into a wave with a persisted location-sorted pick list", async () => {
+  it("runs an order through allocation, wave, pick, and pack with exact stock balances", async () => {
     const { base, inventory } = await start([
       { sku: "WIDGET-1", locationId: "A-01", quantity: 4 },
       { sku: "WIDGET-2", locationId: "B-01", quantity: 24 },
@@ -378,10 +378,16 @@ describe("outbound order API", () => {
     await call(base, "POST", "/orders", orderInput());
     const allocated = await call(base, "POST", "/orders/OB-00000001/allocate", { version: 1 });
     expect(allocated.body?.status).toBe("ALLOCATED");
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
 
     const released = await call(base, "POST", "/waves", {
       orderNumbers: ["OB-00000001"],
     });
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
     expect(released.status).toBe(201);
     expect(released.body).toMatchObject({
       number: "WV-00000001",
@@ -432,6 +438,10 @@ describe("outbound order API", () => {
     );
     expect(replay.replayed).toBe(true);
     expect(replay.body).toEqual(firstPick.body);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
+    expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
 
     const secondTask = tasks[1]!;
     const completed = await call(
@@ -457,6 +467,8 @@ describe("outbound order API", () => {
     });
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
     const held = await call(base, "POST", "/orders/OB-00000001/holds", {
       version: 5,
       reason: "Shipping review",
@@ -525,6 +537,8 @@ describe("outbound order API", () => {
     expect(incompleteClose.status).toBe(422);
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(4);
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(24);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
     await call(base, "POST", `/orders/OB-00000001/packing-sessions/${sessionId}/cartons`, {
       version: 2,
       cartonTypeCode: "BOX",
@@ -543,6 +557,8 @@ describe("outbound order API", () => {
     });
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
     expect(await inventory.getBalance(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-1", "A-01")).toBe(0);
+    expect(await inventory.getAvailable(WAREHOUSE, "WIDGET-2", "B-01")).toBe(0);
     expect(
       (
         await callDirect(base, "PATCH", "/carton-types/BOX", {

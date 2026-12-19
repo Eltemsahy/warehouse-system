@@ -93,7 +93,11 @@ count sessions and immutable submitted lines. P3-7 adds explicit min/max rule ev
 pickable locations, one open replenishment task per rule, storage-source reservations, and atomic
 transfer on completion; stale destination stock requires task cancellation and reevaluation.
 Migration 026 stores rules and immutable task details. P3-8 end-to-end assertions remain. Allocation
-visits locations in code order and is not yet filtered by lot/serial or quality status.
+visits locations in code order and is not yet filtered by lot/serial or quality status. P3-8 now
+asserts the full order -> allocation -> wave -> pick -> pack flow and exact on-hand/available
+balances, including that picks remain reserved without issuing stock until pack close. The outbound
+repository and stock-ledger contract suites cover both in-memory and PostgreSQL adapters, and the
+PostgreSQL pick/pack integration test checks transactional rollback. The Phase 3 exit gate is met.
 
 Phase 4 MVP is P4-1 through P4-6. Carrier and ERP vendors are not yet selected, so keep their
 adapters behind module-owned ports until the owner chooses them. EDI (P4-7) and customs (P4-8)
