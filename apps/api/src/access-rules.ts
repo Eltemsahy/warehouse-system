@@ -24,6 +24,27 @@ const W = "warehouseId";
 export const inventoryRules: Rule[] = [
   write("POST", "/inventory/warehouses/:warehouseId/adjustments", "inventory.adjust", W),
   write("POST", "/inventory/warehouses/:warehouseId/transfers", "inventory.transfer", W),
+  get("/inventory/warehouses/:warehouseId/cycle-counts", "inventory.read", W),
+  get("/inventory/warehouses/:warehouseId/cycle-counts/:countId", "inventory.read", W),
+  write("POST", "/inventory/warehouses/:warehouseId/cycle-counts", "inventory.adjust", W),
+  write(
+    "POST",
+    "/inventory/warehouses/:warehouseId/cycle-counts/:countId/submit",
+    "inventory.adjust",
+    W,
+  ),
+  write(
+    "POST",
+    "/inventory/warehouses/:warehouseId/cycle-counts/:countId/approve",
+    "inventory.adjust",
+    W,
+  ),
+  write(
+    "POST",
+    "/inventory/warehouses/:warehouseId/cycle-counts/:countId/reject",
+    "inventory.adjust",
+    W,
+  ),
   get(
     "/inventory/warehouses/:warehouseId/skus/:sku/locations/:locationId/balance",
     "inventory.read",

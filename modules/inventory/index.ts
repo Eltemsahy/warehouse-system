@@ -5,6 +5,11 @@ import { TransferStock } from "./application/transfer-stock.js";
 import type { LedgerAuditor, StockLedger, StockReferences } from "./application/ports.js";
 import { InMemoryLedger } from "./infrastructure/in-memory-ledger.js";
 import { inventoryRoutes } from "./api/routes.js";
+import { CycleCountService } from "./application/cycle-count-service.js";
+import { InMemoryCycleCountRepository } from "./infrastructure/in-memory-cycle-count-repository.js";
+import type { CycleCountRepository } from "./application/ports.js";
+import { InMemoryUnitOfWork } from "../../shared/database/index.js";
+import type { UnitOfWork } from "../../shared/database/index.js";
 import {
   InsufficientAvailableStockError,
   InsufficientStockError,
@@ -17,13 +22,27 @@ import {
  * transaction as the stock change, and the composition root runs the relay (see app.ts).
  */
 export function createInventoryModule(
-  deps: { ledger?: StockLedger; auditor?: LedgerAuditor; references?: StockReferences } = {},
+  deps: {
+    ledger?: StockLedger;
+    auditor?: LedgerAuditor;
+    references?: StockReferences;
+    cycleCountRepository?: CycleCountRepository;
+    unitOfWork?: UnitOfWork;
+  } = {},
 ) {
   const ledger = deps.ledger ?? new InMemoryLedger();
+  const cycleCountRepository = deps.cycleCountRepository ?? new InMemoryCycleCountRepository();
+  const unitOfWork = deps.unitOfWork ?? new InMemoryUnitOfWork();
   const adjust = new AdjustStock(ledger, deps.references);
   const transfer = new TransferStock(ledger, deps.references);
+  const cycleCounts = new CycleCountService(
+    cycleCountRepository,
+    ledger,
+    deps.references,
+    unitOfWork,
+  );
   return {
-    router: inventoryRoutes({ adjust, transfer, ledger }),
+    router: inventoryRoutes({ adjust, transfer, ledger, cycleCounts }),
     // Public query used by other modules (e.g. outbound allocation)
     getBalance: (warehouseId: string, sku: string, locationId: string) =>
       ledger.balance(warehouseId, sku, locationId),
@@ -82,6 +101,7 @@ export function createInventoryModule(
     ) => ledger.activeReservationsForReference(warehouseId, referenceType, referenceId),
     adjust,
     transfer,
+    cycleCounts,
     // Only when an auditor is supplied: the in-memory ledger has nothing to compare against.
     checkIntegrity: deps.auditor ? new CheckLedgerIntegrity(deps.auditor) : undefined,
   };
@@ -89,6 +109,8 @@ export function createInventoryModule(
 export type {
   LedgerAuditor,
   LedgerDiscrepancy,
+  StockCountSnapshot,
+  StockCountVariance,
   StockLedger,
   StockReferences,
 } from "./application/ports.js";
@@ -101,7 +123,19 @@ export {
   CheckLedgerIntegrity,
   type LedgerIntegrityReport,
 } from "./application/check-ledger-integrity.js";
+export { CycleCountService } from "./application/cycle-count-service.js";
 export { InMemoryLedger } from "./infrastructure/in-memory-ledger.js";
+export { InMemoryCycleCountRepository } from "./infrastructure/in-memory-cycle-count-repository.js";
+export { PgCycleCountRepository } from "./infrastructure/pg-cycle-count-repository.js";
+export type {
+  CycleCount,
+  CycleCountLine,
+  CycleCountStatus,
+  CycleCountView,
+} from "./domain/cycle-count.js";
+export { MAX_CYCLE_COUNT_LINES, MAX_CYCLE_COUNT_QUANTITY } from "./domain/cycle-count.js";
+export { CycleCountError, StaleStockSnapshotError } from "./domain/errors.js";
+export type { CycleCountRepository } from "./application/ports.js";
 export type { ItemDirectory, LocationDirectory } from "./infrastructure/master-data-references.js";
 export { MasterDataReferences } from "./infrastructure/master-data-references.js";
 export { PgLedgerAuditor } from "./infrastructure/pg-ledger-auditor.js";

@@ -5,6 +5,7 @@ import {
   InsufficientAvailableStockError,
   InsufficientStockError,
   ReservationConflictError,
+  StaleStockSnapshotError,
 } from "../../modules/inventory/domain/errors.js";
 import {
   createMovement,
@@ -71,6 +72,109 @@ export function stockLedgerContract(
       await ledger.append([move(w1, sku, "A-01", 10), move(w2, sku, "A-01", 4)]);
       expect(await ledger.balance(w1, sku, "A-01")).toBe(10);
       expect(await ledger.balance(w2, sku, "A-01")).toBe(4);
+    });
+
+    it("posts approved count variances only against the unchanged snapshot", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku, countId] = [newWarehouse(), uniqueSku(), randomUUID()];
+      await ledger.append([move(warehouseId, sku, "A-01", 8)]);
+      const [snapshot] = await ledger.captureCountSnapshots(warehouseId, "A-01", [sku], null);
+      if (!snapshot) throw new Error("expected a count snapshot");
+
+      const [movement] = await ledger.applyCountVariances(
+        {
+          warehouseId,
+          locationId: "A-01",
+          countId,
+          by: randomUUID(),
+          lines: [{ sku, expectedVersion: snapshot.version, delta: -3 }],
+        },
+        null,
+      );
+
+      expect(movement).toMatchObject({
+        type: "ADJUSTMENT",
+        quantityDelta: -3,
+        referenceId: countId,
+      });
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(5);
+    });
+
+    it("applies a positive count variance to a previously empty stock key", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku] = [newWarehouse(), uniqueSku()];
+      const [snapshot] = await ledger.captureCountSnapshots(warehouseId, "A-01", [sku], null);
+      if (!snapshot) throw new Error("expected a count snapshot");
+
+      const [movement] = await ledger.applyCountVariances(
+        {
+          warehouseId,
+          locationId: "A-01",
+          countId: randomUUID(),
+          by: randomUUID(),
+          lines: [{ sku, expectedVersion: snapshot.version, delta: 4 }],
+        },
+        null,
+      );
+
+      expect(movement?.quantityDelta).toBe(4);
+      expect(await ledger.balance(warehouseId, sku, "A-01")).toBe(4);
+    });
+
+    it("does not partially apply a count when any snapshot is stale", async () => {
+      const ledger = await factory();
+      const [warehouseId, firstSku, secondSku] = [newWarehouse(), uniqueSku(), uniqueSku()];
+      await ledger.append([
+        move(warehouseId, firstSku, "A-01", 5),
+        move(warehouseId, secondSku, "A-01", 5),
+      ]);
+      const snapshots = await ledger.captureCountSnapshots(
+        warehouseId,
+        "A-01",
+        [firstSku, secondSku],
+        null,
+      );
+      await ledger.append([move(warehouseId, secondSku, "A-01", 1)]);
+
+      await expect(
+        ledger.applyCountVariances(
+          {
+            warehouseId,
+            locationId: "A-01",
+            countId: randomUUID(),
+            by: randomUUID(),
+            lines: snapshots.map((snapshot) => ({
+              sku: snapshot.sku,
+              expectedVersion: snapshot.version,
+              delta: -1,
+            })),
+          },
+          null,
+        ),
+      ).rejects.toBeInstanceOf(StaleStockSnapshotError);
+      expect(await ledger.balance(warehouseId, firstSku, "A-01")).toBe(5);
+      expect(await ledger.balance(warehouseId, secondSku, "A-01")).toBe(6);
+    });
+
+    it("detects stock arriving after a zero-balance count snapshot", async () => {
+      const ledger = await factory();
+      const [warehouseId, sku] = [newWarehouse(), uniqueSku()];
+      const [snapshot] = await ledger.captureCountSnapshots(warehouseId, "A-01", [sku], null);
+      if (!snapshot) throw new Error("expected a count snapshot");
+      await ledger.append([move(warehouseId, sku, "A-01", 2)]);
+
+      await expect(
+        ledger.applyCountVariances(
+          {
+            warehouseId,
+            locationId: "A-01",
+            countId: randomUUID(),
+            by: randomUUID(),
+            lines: [{ sku, expectedVersion: snapshot.version, delta: 0 }],
+          },
+          null,
+        ),
+      ).rejects.toBeInstanceOf(StaleStockSnapshotError);
     });
 
     it("does not let one warehouse's stock cover another warehouse's withdrawal", async () => {

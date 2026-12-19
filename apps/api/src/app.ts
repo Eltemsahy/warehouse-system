@@ -17,7 +17,9 @@ import { logger } from "../../../shared/observability/index.js";
 import {
   createInventoryModule,
   InMemoryLedger,
+  InMemoryCycleCountRepository,
   MasterDataReferences,
+  PgCycleCountRepository,
   PgLedgerAuditor,
   PgStockLedger,
 } from "../../../modules/inventory/index.js";
@@ -82,6 +84,7 @@ function createPersistence() {
       auditTrail: new PgAuditTrail(pool),
       inboundRepository: new PgInboundRepository(pool),
       outboundRepository: new PgOutboundRepository(pool),
+      cycleCountRepository: new PgCycleCountRepository(pool),
       readiness,
     };
   }
@@ -100,6 +103,7 @@ function createPersistence() {
     auditTrail: new InMemoryAuditTrail(),
     inboundRepository: new InMemoryInboundRepository(),
     outboundRepository: new InMemoryOutboundRepository(),
+    cycleCountRepository: new InMemoryCycleCountRepository(),
     readiness,
   };
 }
@@ -128,6 +132,7 @@ export function buildApp() {
     auditTrail,
     inboundRepository,
     outboundRepository,
+    cycleCountRepository,
     unitOfWork,
     readiness,
   } = createPersistence();
@@ -142,6 +147,8 @@ export function buildApp() {
     ledger,
     auditor,
     references: new MasterDataReferences(locations, catalog),
+    cycleCountRepository,
+    unitOfWork,
   });
   // Access grants name warehouses: identity asks locations whether they exist (soft reference).
   const identity = createIdentityModule({

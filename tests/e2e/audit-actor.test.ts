@@ -6,7 +6,7 @@ import { createCatalogModule, InMemoryCatalogRepository } from "../../modules/ca
 import { createIdentityModule, ScryptPasswordHasher } from "../../modules/identity/index.js";
 import { AdjustStock } from "../../modules/inventory/application/adjust-stock.js";
 import { TransferStock } from "../../modules/inventory/application/transfer-stock.js";
-import type { StockLedger } from "../../modules/inventory/application/ports.js";
+import type { StockCountSnapshot, StockLedger } from "../../modules/inventory/application/ports.js";
 import type { StockMovement } from "../../modules/inventory/domain/stock-movement.js";
 import type {
   ReserveStockInput,
@@ -62,6 +62,12 @@ class CaptureLedger implements StockLedger {
     _referenceType: string,
     _referenceId: string,
   ): Promise<StockReservation[]> {
+    return [];
+  }
+  async captureCountSnapshots(): Promise<StockCountSnapshot[]> {
+    return [];
+  }
+  async applyCountVariances(): Promise<StockMovement[]> {
     return [];
   }
 }

@@ -1,6 +1,6 @@
 # Warehouse & Logistics Management System
 
-A modular monolith for warehouse and logistics operations, built with TypeScript, Express and PostgreSQL. Inventory, inbound and core outbound workflows are implemented; cycle counting, replenishment and external integrations remain in progress.
+A modular monolith for warehouse and logistics operations, built with TypeScript, Express and PostgreSQL. Inventory cycle counts, inbound and core outbound workflows are implemented; replenishment and external integrations remain in progress.
 
 ## Contents
 
@@ -27,7 +27,7 @@ A modular monolith for warehouse and logistics operations, built with TypeScript
 
 What exists today:
 
-- **Inventory:** stock adjustments, transfers and balances, per warehouse, on an append-only movement ledger. Reservations are tracked separately from on-hand stock, expire when configured, and prevent other movements from consuming reserved quantities (see `docs/adr/0002-inventory-ledger.md` and `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
+- **Inventory:** stock adjustments, transfers, balances and blind cycle counts with independently approved variances, per warehouse, on an append-only movement ledger. Reservations are tracked separately from on-hand stock, expire when configured, and prevent other movements from consuming reserved quantities (see `docs/adr/0002-inventory-ledger.md` and `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Locations:** warehouses, zones and locations, with location types, capacity and storage classes. Codes are unique per warehouse and never change (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Catalog:** items with their units of measure, barcodes, categories and units of measure; suppliers (with the items they supply, one primary per item); customers with ship-to and bill-to addresses (one default per type). A SKU is unique and never changes, and an item's base unit never changes (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`).
 - **Inbound:** orders (purchase orders and transfers) with numbered lines, expected dates and external references; advance ship notices announce shipments against them; receiving and putaway follow.
@@ -243,6 +243,12 @@ Filters: `actorId`, `entity`, `entityId`, `action`, `since` (an ISO date-time). 
 | ------ | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `POST` | `/inventory/warehouses/:warehouseId/adjustments`                             | Add or remove stock at a location                                                       |
 | `POST` | `/inventory/warehouses/:warehouseId/transfers`                               | Move stock between two locations of the warehouse                                       |
+| `GET`  | `/inventory/warehouses/:warehouseId/cycle-counts`                            | List the latest 100 cycle counts                                                        |
+| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts`                            | Start a blind count batch for one location                                              |
+| `GET`  | `/inventory/warehouses/:warehouseId/cycle-counts/:countId`                   | Read a cycle count                                                                      |
+| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/submit`            | Submit quantities for every SKU in the batch                                            |
+| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/approve`           | Approve variances as a different user                                                   |
+| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/reject`            | Reject variances with a reason                                                          |
 | `GET`  | `/inventory/warehouses/:warehouseId/skus/:sku/locations/:locationId/balance` | Current balance at a location                                                           |
 | `GET`  | `/health`                                                                    | Liveness: the process is up                                                             |
 | `GET`  | `/health/ready`                                                              | Readiness: `200` when the database is reachable, `503` otherwise or while shutting down |
@@ -294,6 +300,19 @@ Invoke-RestMethod -Headers $auth http://localhost:3000/inventory/warehouses/$wh/
 ```
 
 An overdraw (for example `delta=-100`) returns `422` with an insufficient-stock error. PowerShell throws on any 4xx response, so that failure is the expected result.
+
+Cycle counts are blind while `COUNTING`: the response omits expected quantities. Start a batch with a list of SKUs, submit a counted quantity for each line, then have another signed-in user approve or reject any variances. Zero-variance batches complete on submission. Approval posts all nonzero `ADJUSTMENT` movements atomically. If stock moves after the count snapshot, submission or approval marks the count `STALE`; start a new count rather than applying a stale variance. A negative variance that would put stock below active reservations must wait until those reservations are released or reallocated.
+
+```bash
+COUNT=$(curl -s -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/cycle-counts \
+  -H 'content-type: application/json' -d '{"locationId":"A-01","skus":["SKU-1"]}')
+COUNT_ID=$(echo "$COUNT" | jq -r .id)
+curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/cycle-counts/$COUNT_ID/submit \
+  -H 'content-type: application/json' -d '{"version":1,"lines":[{"sku":"SKU-1","countedQuantity":9}]}'
+# Submit approval using a different authorized user's token and the returned version.
+curl -H "authorization: Bearer $APPROVER_TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/cycle-counts/$COUNT_ID/approve \
+  -H 'content-type: application/json' -d '{"version":2}'
+```
 
 ### Locations
 

@@ -25,3 +25,20 @@ export class ReservationNotFoundError extends Error {
     this.name = "ReservationNotFoundError";
   }
 }
+
+export class StaleStockSnapshotError extends Error {
+  constructor() {
+    super("stock changed while the cycle count was in progress; start a new count");
+    this.name = "StaleStockSnapshotError";
+  }
+}
+
+export class CycleCountError extends Error {
+  constructor(
+    message: string,
+    readonly statusCode: 404 | 409 | 422,
+  ) {
+    super(message);
+    this.name = "CycleCountError";
+  }
+}

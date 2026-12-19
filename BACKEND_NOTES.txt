@@ -86,9 +86,12 @@ backordered for reallocation. P3-5 adds one session per order, carton verificati
 carton types; closing settles reservations and posts ISSUE movements atomically. Migration 023
 preserves already-issued picks when moving existing data to pack-close issue posting. Cancellation
 is blocked after any confirmed pick until stock can be returned. Manual dispatch moves PACKED orders
-to SHIPPED and records carrier/tracking details; carrier integration remains deferred. P3-6 cycle
-counts, P3-7 replenishment tasks, and P3-8 end-to-end assertions remain. Allocation visits locations
-in code order and is not yet filtered by lot/serial or quality status.
+to SHIPPED and records carrier/tracking details; carrier integration remains deferred. P3-6 adds
+blind, location-batched cycle counts with separate-user variance approval and stale-snapshot
+rejection; approved adjustments share a transaction with the count decision. Migration 025 stores
+count sessions and immutable submitted lines. P3-7 replenishment tasks and P3-8 end-to-end assertions
+remain. Allocation visits locations in code order and is not yet filtered by lot/serial or quality
+status.
 
 Phase 4 MVP is P4-1 through P4-6. Carrier and ERP vendors are not yet selected, so keep their
 adapters behind module-owned ports until the owner chooses them. EDI (P4-7) and customs (P4-8)

@@ -115,6 +115,10 @@ describe("the rule table", () => {
     };
     expect(need("POST", "/inventory/warehouses/w/adjustments")).toBe("inventory.adjust @warehouse");
     expect(need("POST", "/inventory/warehouses/w/transfers")).toBe("inventory.transfer @warehouse");
+    expect(need("GET", "/inventory/warehouses/w/cycle-counts")).toBe("inventory.read @warehouse");
+    expect(need("POST", "/inventory/warehouses/w/cycle-counts/c/approve")).toBe(
+      "inventory.adjust @warehouse",
+    );
     expect(need("GET", "/inventory/warehouses/w/skus/s/locations/l/balance")).toBe(
       "inventory.read @warehouse",
     );

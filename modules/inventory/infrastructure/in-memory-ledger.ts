@@ -6,6 +6,7 @@ import {
   InsufficientStockError,
   ReservationConflictError,
   ReservationNotFoundError,
+  StaleStockSnapshotError,
 } from "../domain/errors.js";
 import {
   reservationIsActive,
@@ -25,6 +26,7 @@ const key = (warehouseId: string, sku: string, locationId: string) =>
 /** For tests and local dev. Honours the same contract as PgStockLedger. */
 export class InMemoryLedger implements StockLedger {
   private levels = new Map<string, number>();
+  private versions = new Map<string, number>();
   private reservations = new Map<string, StockReservation>();
 
   /** Pass the outbox you will dispatch from; a private one is created if you don't. */
@@ -35,6 +37,7 @@ export class InMemoryLedger implements StockLedger {
     // between the check and the writes, so this is atomic in a single-threaded process,
     // mirroring the Postgres transaction. Events are stored only if every movement passes.
     const next = new Map<string, number>();
+    const increments = new Map<string, number>();
     for (const m of movements) {
       const k = key(m.warehouseId, m.sku, m.locationId);
       const updated = (next.get(k) ?? this.levels.get(k) ?? 0) + m.quantityDelta;
@@ -42,9 +45,65 @@ export class InMemoryLedger implements StockLedger {
       if (updated < this.reservedQuantity(m.warehouseId, m.sku, m.locationId))
         throw new InsufficientAvailableStockError();
       next.set(k, updated);
+      increments.set(k, (increments.get(k) ?? 0) + 1);
     }
     for (const [k, quantity] of next) this.levels.set(k, quantity);
+    for (const [k, increment] of increments)
+      this.versions.set(k, (this.versions.get(k) ?? 0) + increment);
     this.outbox.add(events);
+  }
+
+  async captureCountSnapshots(
+    warehouseId: string,
+    locationId: string,
+    skus: string[],
+    _transaction: DatabaseTransaction,
+  ) {
+    return [...new Set(skus)].sort().map((sku) => {
+      const k = key(warehouseId, sku, locationId);
+      return {
+        sku,
+        locationId,
+        quantity: this.levels.get(k) ?? 0,
+        version: this.versions.get(k) ?? 0,
+      };
+    });
+  }
+
+  async applyCountVariances(
+    input: {
+      warehouseId: string;
+      locationId: string;
+      countId: string;
+      by: string | null;
+      lines: Array<{ sku: string; expectedVersion: number; delta: number }>;
+    },
+    _transaction: DatabaseTransaction,
+  ) {
+    const lines = [...input.lines].sort((a, b) => a.sku.localeCompare(b.sku));
+    for (const line of lines) {
+      if (
+        (this.versions.get(key(input.warehouseId, line.sku, input.locationId)) ?? 0) !==
+        line.expectedVersion
+      )
+        throw new StaleStockSnapshotError();
+    }
+    const movements = lines
+      .filter((line) => line.delta !== 0)
+      .map((line) =>
+        createMovement({
+          createdBy: input.by,
+          warehouseId: input.warehouseId,
+          sku: line.sku,
+          locationId: input.locationId,
+          quantityDelta: line.delta,
+          type: "ADJUSTMENT",
+          reason: `Approved cycle count ${input.countId}`,
+          referenceId: input.countId,
+        }),
+      );
+    await this.append(movements, movements.map(stockAdjusted));
+    return movements;
   }
 
   async balance(warehouseId: string, sku: string, locationId: string) {

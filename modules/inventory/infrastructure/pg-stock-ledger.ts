@@ -10,6 +10,7 @@ import {
   InsufficientStockError,
   ReservationConflictError,
   ReservationNotFoundError,
+  StaleStockSnapshotError,
 } from "../domain/errors.js";
 import {
   validateReserveStockInput,
@@ -92,6 +93,14 @@ export class PgStockLedger implements StockLedger {
         a.sku.localeCompare(b.sku) ||
         a.locationId.localeCompare(b.locationId),
     );
+    await this.lockStockKeys(
+      client,
+      ordered.map((movement) => ({
+        warehouseId: movement.warehouseId,
+        sku: movement.sku,
+        locationId: movement.locationId,
+      })),
+    );
     await insertOutboxEvents(client, events);
     for (const movement of ordered) {
       await client.query(
@@ -123,8 +132,8 @@ export class PgStockLedger implements StockLedger {
       if (updated.rowCount === 0) {
         if (movement.quantityDelta < 0) throw new InsufficientStockError();
         const inserted = await client.query<{ quantity: number }>(
-          `INSERT INTO inventory.stock_levels (warehouse_id, sku, location_id, quantity)
-           VALUES ($1,$2,$3,$4)
+          `INSERT INTO inventory.stock_levels (warehouse_id, sku, location_id, quantity, version)
+           VALUES ($1,$2,$3,$4,1)
            ON CONFLICT (warehouse_id, sku, location_id) DO UPDATE
              SET quantity = inventory.stock_levels.quantity + EXCLUDED.quantity,
                  version  = inventory.stock_levels.version + 1
@@ -153,6 +162,102 @@ export class PgStockLedger implements StockLedger {
       [warehouseId, sku, locationId],
     );
     return rows[0]?.quantity ?? 0;
+  }
+
+  async captureCountSnapshots(
+    warehouseId: string,
+    locationId: string,
+    skus: string[],
+    transaction: DatabaseTransaction,
+  ) {
+    return this.withTransaction(transaction, async (client) => {
+      const uniqueSkus = [...new Set(skus)].sort();
+      await this.lockStockKeys(
+        client,
+        uniqueSkus.map((sku) => ({ warehouseId, sku, locationId })),
+      );
+      const { rows } = await client.query<{
+        sku: string;
+        quantity: number;
+        version: number;
+      }>(
+        `SELECT sku, quantity, version FROM inventory.stock_levels
+          WHERE warehouse_id = $1 AND location_id = $2 AND sku = ANY($3::text[])
+          ORDER BY sku FOR UPDATE`,
+        [warehouseId, locationId, uniqueSkus],
+      );
+      const levels = new Map(rows.map((row) => [row.sku, row]));
+      return uniqueSkus.map((sku) => ({
+        sku,
+        locationId,
+        quantity: levels.get(sku)?.quantity ?? 0,
+        version: levels.get(sku)?.version ?? 0,
+      }));
+    });
+  }
+
+  async applyCountVariances(
+    input: {
+      warehouseId: string;
+      locationId: string;
+      countId: string;
+      by: string | null;
+      lines: Array<{ sku: string; expectedVersion: number; delta: number }>;
+    },
+    transaction: DatabaseTransaction,
+  ) {
+    return this.withTransaction(transaction, async (client) => {
+      const lines = [...input.lines].sort((a, b) => a.sku.localeCompare(b.sku));
+      await this.lockStockKeys(
+        client,
+        lines.map((line) => ({
+          warehouseId: input.warehouseId,
+          sku: line.sku,
+          locationId: input.locationId,
+        })),
+      );
+      for (const line of lines) {
+        if (
+          !Number.isSafeInteger(line.expectedVersion) ||
+          line.expectedVersion < 0 ||
+          !Number.isSafeInteger(line.delta)
+        )
+          throw new Error("invalid cycle count stock snapshot");
+      }
+      const { rows } = await client.query<{ sku: string; version: number }>(
+        `SELECT sku, version FROM inventory.stock_levels
+          WHERE warehouse_id = $1 AND location_id = $2 AND sku = ANY($3::text[])
+          ORDER BY sku FOR UPDATE`,
+        [input.warehouseId, input.locationId, lines.map((line) => line.sku)],
+      );
+      const versions = new Map(rows.map((row) => [row.sku, row.version]));
+      if (lines.some((line) => (versions.get(line.sku) ?? 0) !== line.expectedVersion))
+        throw new StaleStockSnapshotError();
+      const movements = lines
+        .filter((line) => line.delta !== 0)
+        .map((line) =>
+          createMovement({
+            createdBy: input.by,
+            warehouseId: input.warehouseId,
+            sku: line.sku,
+            locationId: input.locationId,
+            quantityDelta: line.delta,
+            type: "ADJUSTMENT",
+            reason: `Approved cycle count ${input.countId}`,
+            referenceId: input.countId,
+          }),
+        );
+      if (movements.length > 0) {
+        try {
+          await this.appendInTransaction(client, movements, movements.map(stockAdjusted));
+        } catch (error) {
+          if ((error as { code?: string }).code === CHECK_VIOLATION)
+            throw new InsufficientStockError();
+          throw error;
+        }
+      }
+      return movements;
+    });
   }
 
   async available(warehouseId: string, sku: string, locationId: string): Promise<number> {
@@ -535,5 +640,42 @@ export class PgStockLedger implements StockLedger {
       existing.referenceId === input.referenceId &&
       existing.expiresAt?.getTime() === (input.expiresAt ?? null)?.getTime()
     );
+  }
+
+  private async lockStockKeys(
+    client: PoolClient,
+    keys: Array<{ warehouseId: string; sku: string; locationId: string }>,
+  ) {
+    const unique = new Map(
+      keys.map((item) => [JSON.stringify([item.warehouseId, item.sku, item.locationId]), item]),
+    );
+    const sortedKeys = [...unique.keys()].sort();
+    if (sortedKeys.length > 0) {
+      await client.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended(key, 0))
+           FROM unnest($1::text[]) AS lock_keys(key)
+          ORDER BY key`,
+        [sortedKeys],
+      );
+    }
+  }
+
+  private async withTransaction<T>(
+    transaction: DatabaseTransaction,
+    work: (client: PoolClient) => Promise<T>,
+  ): Promise<T> {
+    if (transaction) return work(transaction);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 }

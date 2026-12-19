@@ -6,6 +6,20 @@ import type {
   StockAvailability,
   StockReservation,
 } from "../domain/stock-reservation.js";
+import type { CycleCount } from "../domain/cycle-count.js";
+
+export interface StockCountSnapshot {
+  sku: string;
+  locationId: string;
+  quantity: number;
+  version: number;
+}
+
+export interface StockCountVariance {
+  sku: string;
+  expectedVersion: number;
+  delta: number;
+}
 
 export interface StockLedger {
   /**
@@ -58,6 +72,44 @@ export interface StockLedger {
     referenceType: string,
     referenceId: string,
   ): Promise<StockReservation[]>;
+  captureCountSnapshots(
+    warehouseId: string,
+    locationId: string,
+    skus: string[],
+    transaction: DatabaseTransaction,
+  ): Promise<StockCountSnapshot[]>;
+  applyCountVariances(
+    input: {
+      warehouseId: string;
+      locationId: string;
+      countId: string;
+      by: string | null;
+      lines: StockCountVariance[];
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockMovement[]>;
+}
+
+export interface CycleCountFilter {
+  warehouseId: string;
+  limit: number;
+}
+
+export interface CycleCountRepository {
+  withLock<T>(countId: string, work: () => Promise<T>): Promise<T>;
+  create(count: CycleCount, transaction: DatabaseTransaction): Promise<CycleCount>;
+  get(
+    warehouseId: string,
+    countId: string,
+    transaction: DatabaseTransaction,
+    forUpdate?: boolean,
+  ): Promise<CycleCount | null>;
+  list(filter: CycleCountFilter): Promise<CycleCount[]>;
+  save(
+    count: CycleCount,
+    expectedVersion: number,
+    transaction: DatabaseTransaction,
+  ): Promise<CycleCount>;
 }
 
 /**

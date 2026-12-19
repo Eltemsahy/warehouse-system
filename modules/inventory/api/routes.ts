@@ -1,8 +1,10 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { z } from "zod";
 import type { AdjustStock } from "../application/adjust-stock.js";
+import type { CycleCountService } from "../application/cycle-count-service.js";
 import type { TransferStock } from "../application/transfer-stock.js";
 import type { StockLedger } from "../application/ports.js";
+import { MAX_CYCLE_COUNT_LINES, MAX_CYCLE_COUNT_QUANTITY } from "../domain/cycle-count.js";
 
 // ADR 0004: business codes are exact-match text, 1 to 64 characters.
 const code = z
@@ -27,6 +29,40 @@ const transferSchema = z.object({
   to: code,
   quantity: z.number().int().positive(),
 });
+const cycleCountParams = z.object({ warehouseId, countId: z.string().uuid() });
+const countVersion = z.number().int().positive();
+const startCycleCountSchema = z
+  .object({
+    locationId: code,
+    skus: z.array(code).min(1).max(MAX_CYCLE_COUNT_LINES),
+  })
+  .strict();
+const submitCycleCountSchema = z
+  .object({
+    version: countVersion,
+    lines: z.array(
+      z
+        .object({
+          sku: code,
+          countedQuantity: z.number().int().min(0).max(MAX_CYCLE_COUNT_QUANTITY),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+const cycleCountVersionSchema = z.object({ version: countVersion }).strict();
+const rejectCycleCountSchema = cycleCountVersionSchema.extend({
+  reason: z.string().trim().min(1).max(200),
+});
+
+const cycleCountResponse = (
+  res: Response,
+  result: Awaited<ReturnType<CycleCountService["start"]>>,
+  successStatus = 200,
+) =>
+  result.ok
+    ? res.status(successStatus).json(result.value)
+    : res.status(result.error.statusCode).json({ error: result.error.message });
 
 /**
  * Every route is scoped to a warehouse through the path (ADR 0004). Once authentication
@@ -36,6 +72,7 @@ export function inventoryRoutes(deps: {
   adjust: AdjustStock;
   transfer: TransferStock;
   ledger: StockLedger;
+  cycleCounts: CycleCountService;
 }) {
   const r = Router();
 
@@ -65,6 +102,80 @@ export function inventoryRoutes(deps: {
     return result.ok
       ? res.status(201).json(result.value)
       : res.status(422).json({ error: result.error.message });
+  });
+
+  r.get("/warehouses/:warehouseId/cycle-counts", async (req, res) => {
+    const params = warehouseParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    return res.json(await deps.cycleCounts.list(params.data.warehouseId));
+  });
+
+  r.post("/warehouses/:warehouseId/cycle-counts", async (req, res) => {
+    const params = warehouseParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = startCycleCountSchema.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return cycleCountResponse(
+      res,
+      await deps.cycleCounts.start({ warehouseId: params.data.warehouseId, ...body.data }),
+      201,
+    );
+  });
+
+  r.get("/warehouses/:warehouseId/cycle-counts/:countId", async (req, res) => {
+    const params = cycleCountParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    return cycleCountResponse(
+      res,
+      await deps.cycleCounts.get(params.data.warehouseId, params.data.countId),
+    );
+  });
+
+  r.post("/warehouses/:warehouseId/cycle-counts/:countId/submit", async (req, res) => {
+    const params = cycleCountParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = submitCycleCountSchema.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return cycleCountResponse(
+      res,
+      await deps.cycleCounts.submit(
+        params.data.warehouseId,
+        params.data.countId,
+        body.data.version,
+        body.data.lines,
+      ),
+    );
+  });
+
+  r.post("/warehouses/:warehouseId/cycle-counts/:countId/approve", async (req, res) => {
+    const params = cycleCountParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = cycleCountVersionSchema.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return cycleCountResponse(
+      res,
+      await deps.cycleCounts.approve(
+        params.data.warehouseId,
+        params.data.countId,
+        body.data.version,
+      ),
+    );
+  });
+
+  r.post("/warehouses/:warehouseId/cycle-counts/:countId/reject", async (req, res) => {
+    const params = cycleCountParams.safeParse(req.params);
+    if (!params.success) return res.status(400).json(params.error.flatten());
+    const body = rejectCycleCountSchema.safeParse(req.body);
+    if (!body.success) return res.status(400).json(body.error.flatten());
+    return cycleCountResponse(
+      res,
+      await deps.cycleCounts.reject(
+        params.data.warehouseId,
+        params.data.countId,
+        body.data.version,
+        body.data.reason,
+      ),
+    );
   });
 
   r.get("/warehouses/:warehouseId/skus/:sku/locations/:locationId/balance", async (req, res) => {
