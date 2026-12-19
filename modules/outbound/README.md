@@ -23,5 +23,9 @@ managed as outbound master data and can be deactivated rather than deleted. Disp
 packed order to `SHIPPED` and stores the carrier and tracking number in an immutable shipment
 record. Carrier API integration is not part of this slice.
 
+Inventory P3-7 adds explicit min/max replenishment rules for pickable locations. Evaluating a rule
+reserves available stock from an eligible storage location in a replenishment task; task completion
+transfers the stock atomically, after which backordered orders can be allocated again.
+
 Layers: `api/` -> `application/` -> `domain/` <- `infrastructure/`. Expose only what's needed
 through `index.ts`. Own schema: `outbound`.

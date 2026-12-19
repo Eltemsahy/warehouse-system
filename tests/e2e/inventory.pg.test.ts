@@ -7,6 +7,7 @@ import type { Result } from "../../shared/kernel/index.js";
 import {
   createInventoryModule,
   PgCycleCountRepository,
+  PgReplenishmentRepository,
   PgStockLedger,
 } from "../../modules/inventory/index.js";
 
@@ -24,8 +25,118 @@ describe.skipIf(!enabled)("inventory (postgres)", () => {
     createInventoryModule({
       ledger: new PgStockLedger(pool),
       cycleCountRepository: new PgCycleCountRepository(pool),
+      replenishmentRepository: new PgReplenishmentRepository(pool),
       unitOfWork: new PgUnitOfWork(pool),
     });
+
+  it("reserves replenishment stock and atomically transfers it when the task completes", async () => {
+    const warehouseId = randomUUID();
+    const sku = `SKU-${randomUUID()}`;
+    const actorId = randomUUID();
+    const inventory = createInventoryModule({
+      ledger: new PgStockLedger(pool),
+      cycleCountRepository: new PgCycleCountRepository(pool),
+      replenishmentRepository: new PgReplenishmentRepository(pool),
+      unitOfWork: new PgUnitOfWork(pool),
+      replenishmentReferences: {
+        getLocation: async (_warehouse, locationId) =>
+          locationId === "PICK"
+            ? {
+                isActive: true,
+                status: "AVAILABLE",
+                isPickable: true,
+                isStorable: true,
+              }
+            : locationId === "BULK"
+              ? {
+                  isActive: true,
+                  status: "AVAILABLE",
+                  isPickable: false,
+                  isStorable: true,
+                }
+              : null,
+        getItem: async () => ({ isActive: true }),
+      },
+    });
+    await inventory.adjust.execute({
+      warehouseId,
+      sku,
+      locationId: "PICK",
+      delta: 2,
+      reason: "seed pick face",
+    });
+    await inventory.adjust.execute({
+      warehouseId,
+      sku,
+      locationId: "BULK",
+      delta: 20,
+      reason: "seed storage",
+    });
+    const rule = must(
+      await asActor(actorId, () =>
+        inventory.replenishment.createRule({
+          warehouseId,
+          sku,
+          destinationLocationId: "PICK",
+          minimumQuantity: 5,
+          maximumQuantity: 15,
+        }),
+      ),
+    );
+
+    const evaluations = await asActor(actorId, () =>
+      Promise.all([
+        inventory.replenishment.evaluate(warehouseId),
+        inventory.replenishment.evaluate(warehouseId),
+      ]),
+    );
+    const tasks = evaluations.flatMap((result) => must(result).created);
+    expect(tasks).toHaveLength(1);
+    const [task] = tasks;
+    expect(task).toMatchObject({ ruleId: rule.id, quantity: 13, status: "OPEN" });
+    expect(await inventory.getAvailable(warehouseId, sku, "BULK")).toBe(7);
+
+    await inventory.adjust.execute({
+      warehouseId,
+      sku,
+      locationId: "PICK",
+      delta: 1,
+      reason: "receipt before replenishment task completion",
+    });
+    const staleTask = await asActor(actorId, () =>
+      inventory.replenishment.completeTask(warehouseId, task!.id, task!.version),
+    );
+    expect(staleTask.ok).toBe(false);
+    if (!staleTask.ok) expect(staleTask.error.statusCode).toBe(409);
+    expect(must(await inventory.replenishment.getTask(warehouseId, task!.id)).status).toBe("OPEN");
+
+    must(
+      await asActor(actorId, () =>
+        inventory.replenishment.cancelTask(warehouseId, task!.id, task!.version),
+      ),
+    );
+    const reevaluated = must(
+      await asActor(actorId, () => inventory.replenishment.evaluate(warehouseId)),
+    );
+    expect(reevaluated.created).toHaveLength(1);
+    const [replacement] = reevaluated.created;
+    expect(replacement?.quantity).toBe(12);
+    const completed = must(
+      await asActor(actorId, () =>
+        inventory.replenishment.completeTask(warehouseId, replacement!.id, replacement!.version),
+      ),
+    );
+    expect(completed.status).toBe("COMPLETED");
+    expect(await inventory.getBalance(warehouseId, sku, "BULK")).toBe(8);
+    expect(await inventory.getBalance(warehouseId, sku, "PICK")).toBe(15);
+    expect(
+      await inventory.activeReservationsForReference(
+        warehouseId,
+        "REPLENISHMENT_TASK",
+        replacement!.id,
+      ),
+    ).toEqual([]);
+  });
 
   it("never lets concurrent withdrawals overdraw stock", async () => {
     const inv = newInventory();

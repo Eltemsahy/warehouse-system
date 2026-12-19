@@ -16,7 +16,7 @@ import {
 } from "../domain/stock-reservation.js";
 import type { StockMovement } from "../domain/stock-movement.js";
 import { createMovement } from "../domain/stock-movement.js";
-import { stockAdjusted } from "../domain/events.js";
+import { stockAdjusted, stockTransferred } from "../domain/events.js";
 import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import { newId } from "../../../shared/kernel/index.js";
 
@@ -133,7 +133,10 @@ export class InMemoryLedger implements StockLedger {
       .sort((a, b) => a.locationId.localeCompare(b.locationId));
   }
 
-  async reserve(input: ReserveStockInput): Promise<StockReservation> {
+  async reserve(
+    input: ReserveStockInput,
+    _transaction?: DatabaseTransaction,
+  ): Promise<StockReservation> {
     validateReserveStockInput(input);
     const existing = [...this.reservations.values()].find(
       (reservation) => reservation.reservationKey === input.reservationKey,
@@ -174,7 +177,40 @@ export class InMemoryLedger implements StockLedger {
     return structuredClone(reservation);
   }
 
-  async releaseReservation(id: string, by: string | null = null): Promise<StockReservation> {
+  async reserveForReplenishment(
+    input: {
+      reservation: ReserveStockInput;
+      destinationLocationId: string;
+      minimumQuantity: number;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation | null> {
+    if (
+      input.reservation.locationId === input.destinationLocationId ||
+      !Number.isSafeInteger(input.minimumQuantity) ||
+      input.minimumQuantity < 0
+    )
+      throw new ReservationConflictError("invalid replenishment rule");
+    const destinationAvailable = Math.max(
+      0,
+      (this.levels.get(
+        key(input.reservation.warehouseId, input.reservation.sku, input.destinationLocationId),
+      ) ?? 0) -
+        this.reservedQuantity(
+          input.reservation.warehouseId,
+          input.reservation.sku,
+          input.destinationLocationId,
+        ),
+    );
+    if (destinationAvailable > input.minimumQuantity) return null;
+    return this.reserve(input.reservation, transaction);
+  }
+
+  async releaseReservation(
+    id: string,
+    by: string | null = null,
+    _transaction?: DatabaseTransaction,
+  ): Promise<StockReservation> {
     const reservation = this.reservations.get(id);
     if (!reservation) throw new ReservationNotFoundError();
     if (reservation.releasedAt === null && reservation.consumedAt === null) {
@@ -183,6 +219,94 @@ export class InMemoryLedger implements StockLedger {
       reservation.releasedBy = by;
     }
     return structuredClone(reservation);
+  }
+
+  async completeReplenishmentTransfer(
+    input: {
+      reservationId: string;
+      warehouseId: string;
+      sku: string;
+      sourceLocationId: string;
+      destinationLocationId: string;
+      quantity: number;
+      maximumQuantity: number;
+      taskId: string;
+      by: string | null;
+    },
+    _transaction: DatabaseTransaction,
+  ): Promise<void> {
+    const reservation = this.reservations.get(input.reservationId);
+    if (
+      !reservation ||
+      !reservationIsActive(reservation) ||
+      reservation.referenceType !== "REPLENISHMENT_TASK" ||
+      reservation.referenceId !== input.taskId ||
+      reservation.warehouseId !== input.warehouseId ||
+      reservation.sku !== input.sku ||
+      reservation.locationId !== input.sourceLocationId ||
+      reservation.quantity !== input.quantity ||
+      !Number.isSafeInteger(input.maximumQuantity) ||
+      input.maximumQuantity < input.quantity ||
+      (this.levels.get(key(input.warehouseId, input.sku, input.destinationLocationId)) ?? 0) -
+        this.reservedQuantity(input.warehouseId, input.sku, input.destinationLocationId) +
+        input.quantity >
+        input.maximumQuantity ||
+      input.sourceLocationId === input.destinationLocationId
+    ) {
+      const destinationAvailable =
+        (this.levels.get(key(input.warehouseId, input.sku, input.destinationLocationId)) ?? 0) -
+        this.reservedQuantity(input.warehouseId, input.sku, input.destinationLocationId);
+      if (destinationAvailable + input.quantity > input.maximumQuantity)
+        throw new ReservationConflictError(
+          "destination stock changed; cancel the task and evaluate the rule again",
+        );
+      throw new ReservationConflictError("reservation does not match the replenishment task");
+    }
+
+    const now = new Date();
+    this.reservations.set(input.reservationId, {
+      ...reservation,
+      status: "CONSUMED",
+      consumedQuantity: input.quantity,
+      consumedAt: now,
+    });
+    const movements = [
+      createMovement({
+        createdBy: input.by,
+        warehouseId: input.warehouseId,
+        sku: input.sku,
+        locationId: input.sourceLocationId,
+        quantityDelta: -input.quantity,
+        type: "TRANSFER_OUT",
+        reason: "Replenishment task completed",
+        referenceId: input.taskId,
+      }),
+      createMovement({
+        createdBy: input.by,
+        warehouseId: input.warehouseId,
+        sku: input.sku,
+        locationId: input.destinationLocationId,
+        quantityDelta: input.quantity,
+        type: "TRANSFER_IN",
+        reason: "Replenishment task completed",
+        referenceId: input.taskId,
+      }),
+    ];
+    try {
+      await this.append(movements, [
+        stockTransferred({
+          warehouseId: input.warehouseId,
+          sku: input.sku,
+          from: input.sourceLocationId,
+          to: input.destinationLocationId,
+          quantity: input.quantity,
+          transferId: input.taskId,
+        }),
+      ]);
+    } catch (error) {
+      this.reservations.set(input.reservationId, reservation);
+      throw error;
+    }
   }
 
   async retainReservationForPick(

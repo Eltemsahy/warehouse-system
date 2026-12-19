@@ -18,8 +18,10 @@ import {
   createInventoryModule,
   InMemoryLedger,
   InMemoryCycleCountRepository,
+  InMemoryReplenishmentRepository,
   MasterDataReferences,
   PgCycleCountRepository,
+  PgReplenishmentRepository,
   PgLedgerAuditor,
   PgStockLedger,
 } from "../../../modules/inventory/index.js";
@@ -85,6 +87,7 @@ function createPersistence() {
       inboundRepository: new PgInboundRepository(pool),
       outboundRepository: new PgOutboundRepository(pool),
       cycleCountRepository: new PgCycleCountRepository(pool),
+      replenishmentRepository: new PgReplenishmentRepository(pool),
       readiness,
     };
   }
@@ -104,6 +107,7 @@ function createPersistence() {
     inboundRepository: new InMemoryInboundRepository(),
     outboundRepository: new InMemoryOutboundRepository(),
     cycleCountRepository: new InMemoryCycleCountRepository(),
+    replenishmentRepository: new InMemoryReplenishmentRepository(),
     readiness,
   };
 }
@@ -133,6 +137,7 @@ export function buildApp() {
     inboundRepository,
     outboundRepository,
     cycleCountRepository,
+    replenishmentRepository,
     unitOfWork,
     readiness,
   } = createPersistence();
@@ -148,6 +153,24 @@ export function buildApp() {
     auditor,
     references: new MasterDataReferences(locations, catalog),
     cycleCountRepository,
+    replenishmentRepository,
+    replenishmentReferences: {
+      getLocation: async (warehouseId, locationId) => {
+        const location = await locations.getLocation(warehouseId, locationId);
+        return location
+          ? {
+              isActive: location.isActive,
+              status: location.status,
+              isPickable: location.isPickable,
+              isStorable: location.isStorable,
+            }
+          : null;
+      },
+      getItem: async (sku) => {
+        const item = await catalog.getItem(sku);
+        return item ? { isActive: item.isActive } : null;
+      },
+    },
     unitOfWork,
   });
   // Access grants name warehouses: identity asks locations whether they exist (soft reference).

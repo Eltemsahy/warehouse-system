@@ -48,7 +48,13 @@ class CaptureLedger implements StockLedger {
   async reserve(_input: ReserveStockInput): Promise<StockReservation> {
     throw new Error("CaptureLedger does not support reservations");
   }
+  async reserveForReplenishment(): Promise<StockReservation | null> {
+    throw new Error("CaptureLedger does not support reservations");
+  }
   async releaseReservation(_id: string): Promise<StockReservation> {
+    throw new Error("CaptureLedger does not support reservations");
+  }
+  async completeReplenishmentTransfer(): Promise<void> {
     throw new Error("CaptureLedger does not support reservations");
   }
   async retainReservationForPick(): Promise<StockReservation> {

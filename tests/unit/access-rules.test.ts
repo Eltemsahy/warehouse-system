@@ -119,6 +119,15 @@ describe("the rule table", () => {
     expect(need("POST", "/inventory/warehouses/w/cycle-counts/c/approve")).toBe(
       "inventory.adjust @warehouse",
     );
+    expect(need("POST", "/inventory/warehouses/w/replenishment-rules/evaluate")).toBe(
+      "inventory.adjust @warehouse",
+    );
+    expect(need("GET", "/inventory/warehouses/w/replenishment-tasks")).toBe(
+      "inventory.read @warehouse",
+    );
+    expect(need("POST", "/inventory/warehouses/w/replenishment-tasks/t/complete")).toBe(
+      "inventory.adjust @warehouse",
+    );
     expect(need("GET", "/inventory/warehouses/w/skus/s/locations/l/balance")).toBe(
       "inventory.read @warehouse",
     );

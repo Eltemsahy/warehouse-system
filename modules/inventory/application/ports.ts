@@ -7,6 +7,7 @@ import type {
   StockReservation,
 } from "../domain/stock-reservation.js";
 import type { CycleCount } from "../domain/cycle-count.js";
+import type { ReplenishmentRule, ReplenishmentTask } from "../domain/replenishment.js";
 
 export interface StockCountSnapshot {
   sku: string;
@@ -35,9 +36,37 @@ export interface StockLedger {
   /** All stock locations for a SKU in a warehouse, including zero-available locations. */
   availabilityForSku(warehouseId: string, sku: string): Promise<StockAvailability[]>;
   /** Atomically reserve only stock that is not already reserved. `reservationKey` is idempotent. */
-  reserve(input: ReserveStockInput): Promise<StockReservation>;
+  reserve(input: ReserveStockInput, transaction?: DatabaseTransaction): Promise<StockReservation>;
+  /** Rechecks the destination threshold and reserves source stock under the same key locks. */
+  reserveForReplenishment(
+    input: {
+      reservation: ReserveStockInput;
+      destinationLocationId: string;
+      minimumQuantity: number;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation | null>;
   /** Release an active reservation. Releasing it more than once is safe. */
-  releaseReservation(id: string, by?: string | null): Promise<StockReservation>;
+  releaseReservation(
+    id: string,
+    by?: string | null,
+    transaction?: DatabaseTransaction,
+  ): Promise<StockReservation>;
+  /** Consume a replenishment reservation and transfer its stock in one transaction. */
+  completeReplenishmentTransfer(
+    input: {
+      reservationId: string;
+      warehouseId: string;
+      sku: string;
+      sourceLocationId: string;
+      destinationLocationId: string;
+      quantity: number;
+      maximumQuantity: number;
+      taskId: string;
+      by: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<void>;
   /** Keep only the quantity physically picked, or release the reservation for a zero pick. */
   retainReservationForPick(
     input: {
@@ -110,6 +139,69 @@ export interface CycleCountRepository {
     expectedVersion: number,
     transaction: DatabaseTransaction,
   ): Promise<CycleCount>;
+}
+
+export interface ReplenishmentRuleFilter {
+  warehouseId: string;
+}
+
+export interface ReplenishmentTaskFilter {
+  warehouseId: string;
+  limit: number;
+}
+
+export interface ReplenishmentRepository {
+  withRuleLock<T>(
+    ruleId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+  ): Promise<T>;
+  withTaskLock<T>(
+    taskId: string,
+    work: (transaction: DatabaseTransaction) => Promise<T>,
+  ): Promise<T>;
+  listRules(filter: ReplenishmentRuleFilter): Promise<ReplenishmentRule[]>;
+  getRule(
+    warehouseId: string,
+    ruleId: string,
+    transaction: DatabaseTransaction,
+    forUpdate?: boolean,
+  ): Promise<ReplenishmentRule | null>;
+  createRule(rule: ReplenishmentRule, transaction: DatabaseTransaction): Promise<ReplenishmentRule>;
+  saveRule(
+    rule: ReplenishmentRule,
+    expectedVersion: number,
+    transaction: DatabaseTransaction,
+  ): Promise<ReplenishmentRule>;
+  getOpenTaskForRule(
+    ruleId: string,
+    transaction: DatabaseTransaction,
+  ): Promise<ReplenishmentTask | null>;
+  createTask(task: ReplenishmentTask, transaction: DatabaseTransaction): Promise<ReplenishmentTask>;
+  listTasks(filter: ReplenishmentTaskFilter): Promise<ReplenishmentTask[]>;
+  getTask(
+    warehouseId: string,
+    taskId: string,
+    transaction: DatabaseTransaction,
+    forUpdate?: boolean,
+  ): Promise<ReplenishmentTask | null>;
+  saveTask(
+    task: ReplenishmentTask,
+    expectedVersion: number,
+    transaction: DatabaseTransaction,
+  ): Promise<ReplenishmentTask>;
+}
+
+export interface ReplenishmentReferences {
+  getLocation(
+    warehouseId: string,
+    locationId: string,
+  ): Promise<{
+    isActive: boolean;
+    status: "AVAILABLE" | "BLOCKED";
+    isPickable: boolean;
+    isStorable: boolean;
+  } | null>;
+  getItem(sku: string): Promise<{ isActive: boolean } | null>;
 }
 
 /**

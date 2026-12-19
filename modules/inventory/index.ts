@@ -6,8 +6,14 @@ import type { LedgerAuditor, StockLedger, StockReferences } from "./application/
 import { InMemoryLedger } from "./infrastructure/in-memory-ledger.js";
 import { inventoryRoutes } from "./api/routes.js";
 import { CycleCountService } from "./application/cycle-count-service.js";
+import { ReplenishmentService } from "./application/replenishment-service.js";
 import { InMemoryCycleCountRepository } from "./infrastructure/in-memory-cycle-count-repository.js";
-import type { CycleCountRepository } from "./application/ports.js";
+import { InMemoryReplenishmentRepository } from "./infrastructure/in-memory-replenishment-repository.js";
+import type {
+  CycleCountRepository,
+  ReplenishmentReferences,
+  ReplenishmentRepository,
+} from "./application/ports.js";
 import { InMemoryUnitOfWork } from "../../shared/database/index.js";
 import type { UnitOfWork } from "../../shared/database/index.js";
 import {
@@ -27,11 +33,15 @@ export function createInventoryModule(
     auditor?: LedgerAuditor;
     references?: StockReferences;
     cycleCountRepository?: CycleCountRepository;
+    replenishmentRepository?: ReplenishmentRepository;
+    replenishmentReferences?: ReplenishmentReferences;
     unitOfWork?: UnitOfWork;
   } = {},
 ) {
   const ledger = deps.ledger ?? new InMemoryLedger();
   const cycleCountRepository = deps.cycleCountRepository ?? new InMemoryCycleCountRepository();
+  const replenishmentRepository =
+    deps.replenishmentRepository ?? new InMemoryReplenishmentRepository();
   const unitOfWork = deps.unitOfWork ?? new InMemoryUnitOfWork();
   const adjust = new AdjustStock(ledger, deps.references);
   const transfer = new TransferStock(ledger, deps.references);
@@ -41,8 +51,15 @@ export function createInventoryModule(
     deps.references,
     unitOfWork,
   );
+  const replenishment = new ReplenishmentService(
+    replenishmentRepository,
+    ledger,
+    unitOfWork,
+    deps.replenishmentReferences,
+    deps.references,
+  );
   return {
-    router: inventoryRoutes({ adjust, transfer, ledger, cycleCounts }),
+    router: inventoryRoutes({ adjust, transfer, ledger, cycleCounts, replenishment }),
     // Public query used by other modules (e.g. outbound allocation)
     getBalance: (warehouseId: string, sku: string, locationId: string) =>
       ledger.balance(warehouseId, sku, locationId),
@@ -59,7 +76,11 @@ export function createInventoryModule(
         throw error;
       }
     },
-    releaseReservation: (id: string, by?: string | null) => ledger.releaseReservation(id, by),
+    releaseReservation: (
+      id: string,
+      by?: string | null,
+      transaction?: Parameters<StockLedger["releaseReservation"]>[2],
+    ) => ledger.releaseReservation(id, by, transaction),
     retainReservationForPick: async (
       input: Parameters<StockLedger["retainReservationForPick"]>[0],
       transaction: Parameters<StockLedger["retainReservationForPick"]>[1],
@@ -102,6 +123,7 @@ export function createInventoryModule(
     adjust,
     transfer,
     cycleCounts,
+    replenishment,
     // Only when an auditor is supplied: the in-memory ledger has nothing to compare against.
     checkIntegrity: deps.auditor ? new CheckLedgerIntegrity(deps.auditor) : undefined,
   };
@@ -113,6 +135,8 @@ export type {
   StockCountVariance,
   StockLedger,
   StockReferences,
+  ReplenishmentReferences,
+  ReplenishmentRepository,
 } from "./application/ports.js";
 export type {
   ReserveStockInput,
@@ -124,9 +148,12 @@ export {
   type LedgerIntegrityReport,
 } from "./application/check-ledger-integrity.js";
 export { CycleCountService } from "./application/cycle-count-service.js";
+export { ReplenishmentService } from "./application/replenishment-service.js";
 export { InMemoryLedger } from "./infrastructure/in-memory-ledger.js";
 export { InMemoryCycleCountRepository } from "./infrastructure/in-memory-cycle-count-repository.js";
+export { InMemoryReplenishmentRepository } from "./infrastructure/in-memory-replenishment-repository.js";
 export { PgCycleCountRepository } from "./infrastructure/pg-cycle-count-repository.js";
+export { PgReplenishmentRepository } from "./infrastructure/pg-replenishment-repository.js";
 export type {
   CycleCount,
   CycleCountLine,
@@ -135,6 +162,12 @@ export type {
 } from "./domain/cycle-count.js";
 export { MAX_CYCLE_COUNT_LINES, MAX_CYCLE_COUNT_QUANTITY } from "./domain/cycle-count.js";
 export { CycleCountError, StaleStockSnapshotError } from "./domain/errors.js";
+export type {
+  ReplenishmentRule,
+  ReplenishmentTask,
+  ReplenishmentTaskStatus,
+} from "./domain/replenishment.js";
+export { ReplenishmentError } from "./domain/replenishment.js";
 export type { CycleCountRepository } from "./application/ports.js";
 export type { ItemDirectory, LocationDirectory } from "./infrastructure/master-data-references.js";
 export { MasterDataReferences } from "./infrastructure/master-data-references.js";

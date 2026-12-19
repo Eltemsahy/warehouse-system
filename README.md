@@ -1,6 +1,6 @@
 # Warehouse & Logistics Management System
 
-A modular monolith for warehouse and logistics operations, built with TypeScript, Express and PostgreSQL. Inventory cycle counts, inbound and core outbound workflows are implemented; replenishment and external integrations remain in progress.
+A modular monolith for warehouse and logistics operations, built with TypeScript, Express and PostgreSQL. Inventory cycle counts and replenishment, inbound and core outbound workflows are implemented; external integrations remain in progress.
 
 ## Contents
 
@@ -239,19 +239,27 @@ Filters: `actorId`, `entity`, `entityId`, `action`, `since` (an ISO date-time). 
 
 ## API
 
-| Method | Path                                                                         | Purpose                                                                                 |
-| ------ | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `POST` | `/inventory/warehouses/:warehouseId/adjustments`                             | Add or remove stock at a location                                                       |
-| `POST` | `/inventory/warehouses/:warehouseId/transfers`                               | Move stock between two locations of the warehouse                                       |
-| `GET`  | `/inventory/warehouses/:warehouseId/cycle-counts`                            | List the latest 100 cycle counts                                                        |
-| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts`                            | Start a blind count batch for one location                                              |
-| `GET`  | `/inventory/warehouses/:warehouseId/cycle-counts/:countId`                   | Read a cycle count                                                                      |
-| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/submit`            | Submit quantities for every SKU in the batch                                            |
-| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/approve`           | Approve variances as a different user                                                   |
-| `POST` | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/reject`            | Reject variances with a reason                                                          |
-| `GET`  | `/inventory/warehouses/:warehouseId/skus/:sku/locations/:locationId/balance` | Current balance at a location                                                           |
-| `GET`  | `/health`                                                                    | Liveness: the process is up                                                             |
-| `GET`  | `/health/ready`                                                              | Readiness: `200` when the database is reachable, `503` otherwise or while shutting down |
+| Method  | Path                                                                         | Purpose                                                                                 |
+| ------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `POST`  | `/inventory/warehouses/:warehouseId/adjustments`                             | Add or remove stock at a location                                                       |
+| `POST`  | `/inventory/warehouses/:warehouseId/transfers`                               | Move stock between two locations of the warehouse                                       |
+| `GET`   | `/inventory/warehouses/:warehouseId/cycle-counts`                            | List the latest 100 cycle counts                                                        |
+| `POST`  | `/inventory/warehouses/:warehouseId/cycle-counts`                            | Start a blind count batch for one location                                              |
+| `GET`   | `/inventory/warehouses/:warehouseId/cycle-counts/:countId`                   | Read a cycle count                                                                      |
+| `POST`  | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/submit`            | Submit quantities for every SKU in the batch                                            |
+| `POST`  | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/approve`           | Approve variances as a different user                                                   |
+| `POST`  | `/inventory/warehouses/:warehouseId/cycle-counts/:countId/reject`            | Reject variances with a reason                                                          |
+| `GET`   | `/inventory/warehouses/:warehouseId/replenishment-rules`                     | List replenishment rules                                                                |
+| `POST`  | `/inventory/warehouses/:warehouseId/replenishment-rules`                     | Add an SKU/location min/max rule                                                        |
+| `PATCH` | `/inventory/warehouses/:warehouseId/replenishment-rules/:ruleId`             | Change thresholds or deactivate a rule                                                  |
+| `POST`  | `/inventory/warehouses/:warehouseId/replenishment-rules/evaluate`            | Explicitly evaluate rules and create tasks                                              |
+| `GET`   | `/inventory/warehouses/:warehouseId/replenishment-tasks`                     | List the latest 100 replenishment tasks                                                 |
+| `GET`   | `/inventory/warehouses/:warehouseId/replenishment-tasks/:taskId`             | Read a replenishment task                                                               |
+| `POST`  | `/inventory/warehouses/:warehouseId/replenishment-tasks/:taskId/complete`    | Transfer reserved stock into the pickable location                                      |
+| `POST`  | `/inventory/warehouses/:warehouseId/replenishment-tasks/:taskId/cancel`      | Cancel an open task and release its source reservation                                  |
+| `GET`   | `/inventory/warehouses/:warehouseId/skus/:sku/locations/:locationId/balance` | Current balance at a location                                                           |
+| `GET`   | `/health`                                                                    | Liveness: the process is up                                                             |
+| `GET`   | `/health/ready`                                                              | Readiness: `200` when the database is reachable, `503` otherwise or while shutting down |
 
 Inventory is scoped to a warehouse through the path (see `docs/adr/0004-tenancy-quantities-and-inventory-keys.md`). `warehouseId` is a UUID. A location code is unique within its warehouse, so two warehouses can both have an `A-01` and their stock stays separate. SKUs and location codes are exact-match, case-sensitive text of 1 to 64 characters: letters, digits, `.`, `_`, `/` and `-`. A transfer stays inside one warehouse.
 
@@ -312,6 +320,28 @@ curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehous
 # Submit approval using a different authorized user's token and the returned version.
 curl -H "authorization: Bearer $APPROVER_TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/cycle-counts/$COUNT_ID/approve \
   -H 'content-type: application/json' -d '{"version":2}'
+```
+
+Replenishment rules set a minimum and maximum available quantity for an SKU at a pickable, storable
+destination. Evaluation is explicit (there is no background evaluator): when destination
+availability is at or below minimum, the system creates at most one open task per rule, capped by
+stock available in an active, unblocked, storable non-pickable location. The selected source quantity
+is reserved immediately; the source with the most available stock is preferred, with location code as
+the tie-breaker. Completing the task atomically consumes that reservation and transfers the stock; if
+destination stock changed such that the transfer would exceed the rule's maximum, cancel
+the task and evaluate again. Cancelling an open task releases its reservation.
+
+```bash
+curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/locations/warehouses/$WH/locations -H 'content-type: application/json' \
+  -d '{"code":"RESERVE-01","type":"PALLET"}'
+curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/adjustments -H 'content-type: application/json' \
+  -d '{"sku":"SKU-1","locationId":"RESERVE-01","delta":20,"reason":"replenishment stock"}'
+RULE=$(curl -s -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/replenishment-rules \
+  -H 'content-type: application/json' -d '{"sku":"SKU-1","destinationLocationId":"A-01","minimumQuantity":7,"maximumQuantity":10}')
+TASKS=$(curl -s -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/replenishment-rules/evaluate)
+TASK_ID=$(echo "$TASKS" | jq -r '.created[0].id')
+curl -H "authorization: Bearer $TOKEN" -X POST localhost:3000/inventory/warehouses/$WH/replenishment-tasks/$TASK_ID/complete \
+  -H 'content-type: application/json' -d '{"version":1}'
 ```
 
 ### Locations

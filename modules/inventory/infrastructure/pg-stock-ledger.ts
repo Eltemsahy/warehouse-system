@@ -4,7 +4,7 @@ import { newId, type DomainEvent } from "../../../shared/kernel/index.js";
 import type { DatabaseTransaction } from "../../../shared/database/index.js";
 import type { StockLedger } from "../application/ports.js";
 import { createMovement, type StockMovement } from "../domain/stock-movement.js";
-import { stockAdjusted } from "../domain/events.js";
+import { stockAdjusted, stockTransferred } from "../domain/events.js";
 import {
   InsufficientAvailableStockError,
   InsufficientStockError,
@@ -307,11 +307,12 @@ export class PgStockLedger implements StockLedger {
     }));
   }
 
-  async reserve(input: ReserveStockInput): Promise<StockReservation> {
+  async reserve(
+    input: ReserveStockInput,
+    transaction?: DatabaseTransaction,
+  ): Promise<StockReservation> {
     validateReserveStockInput(input);
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+    return this.withTransaction(transaction ?? null, async (client) => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
         input.reservationKey,
       ]);
@@ -328,7 +329,6 @@ export class PgStockLedger implements StockLedger {
           existing.consumed_at === null &&
           (existing.expires_at === null || existing.expires_at > new Date());
         if (!active) throw new ReservationConflictError("reservation is no longer active");
-        await client.query("COMMIT");
         return toReservation(existing);
       }
 
@@ -367,20 +367,54 @@ export class PgStockLedger implements StockLedger {
           input.expiresAt ?? null,
         ],
       );
-      await client.query("COMMIT");
       return toReservation(rows[0]!);
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   }
 
-  async releaseReservation(id: string, by: string | null = null): Promise<StockReservation> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
+  async reserveForReplenishment(
+    input: {
+      reservation: ReserveStockInput;
+      destinationLocationId: string;
+      minimumQuantity: number;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<StockReservation | null> {
+    if (
+      input.reservation.locationId === input.destinationLocationId ||
+      !Number.isSafeInteger(input.minimumQuantity) ||
+      input.minimumQuantity < 0
+    )
+      throw new ReservationConflictError("invalid replenishment rule");
+    return this.withTransaction(transaction, async (client) => {
+      await this.lockStockKeys(client, [
+        {
+          warehouseId: input.reservation.warehouseId,
+          sku: input.reservation.sku,
+          locationId: input.reservation.locationId,
+        },
+        {
+          warehouseId: input.reservation.warehouseId,
+          sku: input.reservation.sku,
+          locationId: input.destinationLocationId,
+        },
+      ]);
+      const destinationAvailable = await this.availableInTransaction(
+        client,
+        input.reservation.warehouseId,
+        input.reservation.sku,
+        input.destinationLocationId,
+      );
+      if (destinationAvailable > input.minimumQuantity) return null;
+      return this.reserve(input.reservation, client);
+    });
+  }
+
+  async releaseReservation(
+    id: string,
+    by: string | null = null,
+    transaction?: DatabaseTransaction,
+  ): Promise<StockReservation> {
+    return this.withTransaction(transaction ?? null, async (client) => {
       const { rows } = await client.query<ReservationRow>(
         `SELECT ${RESERVATION_COLUMNS}
            FROM inventory.stock_reservations WHERE id = $1 FOR UPDATE`,
@@ -396,16 +430,124 @@ export class PgStockLedger implements StockLedger {
             RETURNING ${RESERVATION_COLUMNS}`,
           [id, by],
         );
-        await client.query("COMMIT");
         return toReservation(updated[0]!);
       }
-      await client.query("COMMIT");
       return toReservation(row);
+    });
+  }
+
+  async completeReplenishmentTransfer(
+    input: {
+      reservationId: string;
+      warehouseId: string;
+      sku: string;
+      sourceLocationId: string;
+      destinationLocationId: string;
+      quantity: number;
+      maximumQuantity: number;
+      taskId: string;
+      by: string | null;
+    },
+    transaction: DatabaseTransaction,
+  ): Promise<void> {
+    try {
+      await this.withTransaction(transaction, async (client) => {
+        if (
+          !Number.isSafeInteger(input.quantity) ||
+          input.quantity < 1 ||
+          !Number.isSafeInteger(input.maximumQuantity) ||
+          input.maximumQuantity < input.quantity ||
+          input.sourceLocationId === input.destinationLocationId
+        )
+          throw new ReservationConflictError("invalid replenishment transfer");
+        const { rows } = await client.query<ReservationRow>(
+          `SELECT ${RESERVATION_COLUMNS} FROM inventory.stock_reservations
+            WHERE id = $1 FOR UPDATE`,
+          [input.reservationId],
+        );
+        const reservation = rows[0];
+        if (
+          !reservation ||
+          reservation.status !== "ACTIVE" ||
+          reservation.released_at !== null ||
+          reservation.consumed_at !== null ||
+          (reservation.expires_at !== null && reservation.expires_at <= new Date()) ||
+          reservation.reference_type !== "REPLENISHMENT_TASK" ||
+          reservation.reference_id !== input.taskId ||
+          reservation.warehouse_id !== input.warehouseId ||
+          reservation.sku !== input.sku ||
+          reservation.location_id !== input.sourceLocationId ||
+          reservation.quantity !== input.quantity
+        )
+          throw new ReservationConflictError("reservation does not match the replenishment task");
+
+        await this.lockStockKeys(client, [
+          {
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            locationId: input.sourceLocationId,
+          },
+          {
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            locationId: input.destinationLocationId,
+          },
+        ]);
+        if (
+          (await this.availableInTransaction(
+            client,
+            input.warehouseId,
+            input.sku,
+            input.destinationLocationId,
+          )) +
+            input.quantity >
+          input.maximumQuantity
+        )
+          throw new ReservationConflictError(
+            "destination stock changed; cancel the task and evaluate the rule again",
+          );
+        await client.query(
+          `UPDATE inventory.stock_reservations
+              SET status = 'CONSUMED', consumed_quantity = quantity, consumed_at = now()
+            WHERE id = $1`,
+          [input.reservationId],
+        );
+        const movements = [
+          createMovement({
+            createdBy: input.by,
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            locationId: input.sourceLocationId,
+            quantityDelta: -input.quantity,
+            type: "TRANSFER_OUT",
+            reason: "Replenishment task completed",
+            referenceId: input.taskId,
+          }),
+          createMovement({
+            createdBy: input.by,
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            locationId: input.destinationLocationId,
+            quantityDelta: input.quantity,
+            type: "TRANSFER_IN",
+            reason: "Replenishment task completed",
+            referenceId: input.taskId,
+          }),
+        ];
+        await this.appendInTransaction(client, movements, [
+          stockTransferred({
+            warehouseId: input.warehouseId,
+            sku: input.sku,
+            from: input.sourceLocationId,
+            to: input.destinationLocationId,
+            quantity: input.quantity,
+            transferId: input.taskId,
+          }),
+        ]);
+      });
     } catch (error) {
-      await client.query("ROLLBACK");
+      if ((error as { code?: string }).code === CHECK_VIOLATION) throw new InsufficientStockError();
       throw error;
-    } finally {
-      client.release();
     }
   }
 
@@ -628,6 +770,26 @@ export class PgStockLedger implements StockLedger {
       [warehouseId, sku, locationId],
     );
     if (onHand < (rows[0]?.quantity ?? 0)) throw new InsufficientAvailableStockError();
+  }
+
+  private async availableInTransaction(
+    client: PoolClient,
+    warehouseId: string,
+    sku: string,
+    locationId: string,
+  ): Promise<number> {
+    const { rows } = await client.query<{ available: number }>(
+      `SELECT GREATEST(
+          COALESCE((SELECT quantity FROM inventory.stock_levels
+                     WHERE warehouse_id = $1 AND sku = $2 AND location_id = $3), 0)
+          - COALESCE((SELECT SUM(quantity)::integer FROM inventory.stock_reservations
+                       WHERE warehouse_id = $1 AND sku = $2 AND location_id = $3
+                         AND status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > now())), 0),
+          0
+        )::integer AS available`,
+      [warehouseId, sku, locationId],
+    );
+    return rows[0]!.available;
   }
 
   private matches(existing: StockReservation, input: ReserveStockInput): boolean {
