@@ -29,6 +29,7 @@
     "*.{cjs,css,html,js,json,md,mjs,svg,ts,tsx,yml}": "prettier --write"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.6",
     "dotenv": "^18.0.7",
     "express": "^5.3.0",
     "pg": "^8.12.0",
