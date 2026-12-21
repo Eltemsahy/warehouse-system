@@ -1,399 +1,399 @@
-Directory structure tree (Git-tracked files; generated from the current repository).
+Directory structure tree with each file and folder's role (current).
 
 warehouse-system/
-├── .dependency-cruiser.cjs
-├── .dockerignore
-├── .env
-├── .env.example
-├── .gitattributes
-├── .github/
-│   └── workflows/
-│       └── ci.yml
-├── .gitignore
-├── .husky/
-│   └── pre-commit
-├── .prettierignore
-├── .prettierrc
-├── apps/
-│   ├── api/
-│   │   └── src/
-│   │       ├── access-rules.ts
-│   │       ├── app.ts
-│   │       ├── audit-routes.ts
-│   │       ├── audit.ts
-│   │       ├── config.ts
-│   │       ├── db.ts
-│   │       ├── http.ts
-│   │       ├── lifecycle.ts
-│   │       ├── main.ts
-│   │       ├── request-context.ts
-│   │       └── security.ts
-│   ├── mobile-scanner/
-│   │   └── README.md
-│   └── web-admin/
-│       ├── .gitignore
-│       ├── eslint.config.js
-│       ├── index.html
-│       ├── package-lock.json
-│       ├── package.json
-│       ├── public/
-│       │   ├── favicon.svg
-│       │   └── icons.svg
-│       ├── README.md
-│       ├── src/
-│       │   ├── App.tsx
-│       │   ├── assets/
-│       │   │   ├── hero.png
-│       │   │   ├── react.svg
-│       │   │   └── vite.svg
-│       │   ├── components/
-│       │   │   ├── layout/
-│       │   │   │   ├── AppLayout.tsx
-│       │   │   │   ├── SiteFooter.tsx
-│       │   │   │   └── SiteHeader.tsx
-│       │   │   └── ui/
-│       │   │       ├── ArrowIcon.tsx
-│       │   │       └── BrandMark.tsx
-│       │   ├── features/
-│       │   │   └── landing/
-│       │   │       ├── components/
-│       │   │       │   ├── DashboardPreview.tsx
-│       │   │       │   ├── HeroSection.tsx
-│       │   │       │   └── WorkflowSection.tsx
-│       │   │       └── data/
-│       │   │           └── previewData.ts
-│       │   ├── index.css
-│       │   ├── main.tsx
-│       │   └── pages/
-│       │       └── LandingPage.tsx
-│       ├── tsconfig.app.json
-│       ├── tsconfig.json
-│       ├── tsconfig.node.json
-│       └── vite.config.ts
-├── BACKEND_NOTES.txt
-├── backend-structure.txt
-├── db/
-│   ├── check-ledger.ts
-│   ├── create-admin.ts
-│   ├── migrate.ts
-│   ├── migrations/
-│   │   ├── 000_platform.sql
-│   │   ├── 001_inventory.sql
-│   │   ├── 002_inventory_movement_type_check.sql
-│   │   ├── 003_outbox_relay.sql
-│   │   ├── 004_idempotency_key.sql
-│   │   ├── 005_inventory_warehouse_scope.sql
-│   │   ├── 006_locations.sql
-│   │   ├── 007_catalog_items.sql
-│   │   ├── 008_catalog_barcodes.sql
-│   │   ├── 009_identity_users.sql
-│   │   ├── 010_identity_access.sql
-│   │   ├── 011_identity_sessions.sql
-│   │   ├── 012_audit.sql
-│   │   ├── 013_catalog_suppliers.sql
-│   │   ├── 014_catalog_customers.sql
-│   │   ├── 015_inbound_orders.sql
-│   │   ├── 016_inbound_asn.sql
-│   │   ├── 017_outbound_orders.sql
-│   │   ├── 018_inventory_reservations.sql
-│   │   ├── 019_outbound_pick_waves.sql
-│   │   ├── 020_outbound_pick_confirmation.sql
-│   │   ├── 021_outbound_packing.sql
-│   │   ├── 022_outbound_shipments.sql
-│   │   ├── 023_outbound_packing_sessions.sql
-│   │   ├── 024_backfill_outbound_pick_issue_status.sql
-│   │   ├── 025_inventory_cycle_counts.sql
-│   │   └── 026_inventory_replenishment.sql
-│   ├── seed.ts
-│   └── seeds/
-│       └── dev.sql
-├── directory-structure.txt
-├── docker-compose.yml
-├── docs/
-│   ├── adr/
-│   │   ├── 0001-modular-monolith.md
-│   │   ├── 0002-inventory-ledger.md
-│   │   ├── 0003-independent-frontend-packages.md
-│   │   ├── 0004-tenancy-quantities-and-inventory-keys.md
-│   │   ├── 0005-access-control.md
-│   │   ├── 0006-sessions-and-login.md
-│   │   ├── 0007-route-protection.md
-│   │   ├── 0008-audit-trail-and-request-context.md
-│   │   ├── 0009-inbound-orders-blocked-locations-and-tracking.md
-│   │   ├── 0010-asn.md
-│   │   ├── 0011-cycle-count-workflow.md
-│   │   ├── 0012-replenishment-rules-and-tasks.md
-│   │   └── 0013-external-integration-scope.md
-│   └── domain/
-│       └── glossary.md
-├── eslint.config.js
-├── infra/
-│   ├── docker-entrypoint.sh
-│   └── Dockerfile
-├── integrations/
-│   ├── carriers/
-│   │   └── index.ts
-│   ├── edi/
-│   │   └── index.ts
-│   └── erp/
-│       └── index.ts
-├── modules/
-│   ├── catalog/
-│   │   ├── api/
-│   │   │   ├── .gitkeep
-│   │   │   └── routes.ts
-│   │   ├── application/
-│   │   │   ├── barcode-service.ts
-│   │   │   ├── category-service.ts
-│   │   │   ├── customer-service.ts
-│   │   │   ├── item-service.ts
-│   │   │   ├── ports.ts
-│   │   │   ├── queries.ts
-│   │   │   ├── supplier-service.ts
-│   │   │   ├── support.ts
-│   │   │   └── uom-service.ts
-│   │   ├── domain/
-│   │   │   ├── .gitkeep
-│   │   │   ├── errors.ts
-│   │   │   └── model.ts
-│   │   ├── index.ts
-│   │   ├── infrastructure/
-│   │   │   ├── .gitkeep
-│   │   │   ├── in-memory-catalog-repository.ts
-│   │   │   └── pg-catalog-repository.ts
-│   │   └── README.md
-│   ├── identity/
-│   │   ├── api/
-│   │   │   ├── .gitkeep
-│   │   │   └── routes.ts
-│   │   ├── application/
-│   │   │   ├── access-service.ts
-│   │   │   ├── auth-service.ts
-│   │   │   ├── ports.ts
-│   │   │   ├── support.ts
-│   │   │   ├── tokens.ts
-│   │   │   └── user-service.ts
-│   │   ├── domain/
-│   │   │   ├── errors.ts
-│   │   │   └── model.ts
-│   │   ├── index.ts
-│   │   ├── infrastructure/
-│   │   │   ├── in-memory-identity-repository.ts
-│   │   │   ├── in-memory-session-repository.ts
-│   │   │   ├── pg-identity-repository.ts
-│   │   │   ├── pg-session-repository.ts
-│   │   │   └── scrypt-password-hasher.ts
-│   │   └── README.md
-│   ├── inbound/
-│   │   ├── api/
-│   │   │   └── routes.ts
-│   │   ├── application/
-│   │   │   ├── asn-service.ts
-│   │   │   ├── order-service.ts
-│   │   │   ├── ports.ts
-│   │   │   └── support.ts
-│   │   ├── domain/
-│   │   │   ├── errors.ts
-│   │   │   └── model.ts
-│   │   ├── index.ts
-│   │   ├── infrastructure/
-│   │   │   ├── in-memory-inbound-repository.ts
-│   │   │   ├── master-data-directory.ts
-│   │   │   └── pg-inbound-repository.ts
-│   │   └── README.md
-│   ├── inventory/
-│   │   ├── api/
-│   │   │   └── routes.ts
-│   │   ├── application/
-│   │   │   ├── adjust-stock.ts
-│   │   │   ├── check-ledger-integrity.ts
-│   │   │   ├── cycle-count-service.ts
-│   │   │   ├── ports.ts
-│   │   │   ├── replenishment-service.ts
-│   │   │   └── transfer-stock.ts
-│   │   ├── domain/
-│   │   │   ├── cycle-count.ts
-│   │   │   ├── errors.ts
-│   │   │   ├── events.ts
-│   │   │   ├── replenishment.ts
-│   │   │   ├── stock-movement.ts
-│   │   │   └── stock-reservation.ts
-│   │   ├── index.ts
-│   │   └── infrastructure/
-│   │       ├── in-memory-cycle-count-repository.ts
-│   │       ├── in-memory-ledger.ts
-│   │       ├── in-memory-replenishment-repository.ts
-│   │       ├── master-data-references.ts
-│   │       ├── pg-cycle-count-repository.ts
-│   │       ├── pg-ledger-auditor.ts
-│   │       ├── pg-replenishment-repository.ts
-│   │       └── pg-stock-ledger.ts
-│   ├── locations/
-│   │   ├── api/
-│   │   │   ├── .gitkeep
-│   │   │   └── routes.ts
-│   │   ├── application/
-│   │   │   ├── .gitkeep
-│   │   │   ├── location-service.ts
-│   │   │   ├── ports.ts
-│   │   │   ├── queries.ts
-│   │   │   ├── reference-data-service.ts
-│   │   │   ├── support.ts
-│   │   │   ├── warehouse-service.ts
-│   │   │   └── zone-service.ts
-│   │   ├── domain/
-│   │   │   ├── .gitkeep
-│   │   │   ├── errors.ts
-│   │   │   └── model.ts
-│   │   ├── index.ts
-│   │   ├── infrastructure/
-│   │   │   ├── .gitkeep
-│   │   │   ├── in-memory-locations-repository.ts
-│   │   │   └── pg-locations-repository.ts
-│   │   └── README.md
-│   ├── outbound/
-│   │   ├── api/
-│   │   │   ├── .gitkeep
-│   │   │   └── routes.ts
-│   │   ├── application/
-│   │   │   ├── .gitkeep
-│   │   │   ├── order-service.ts
-│   │   │   ├── packing-service.ts
-│   │   │   ├── pick-wave-service.ts
-│   │   │   └── ports.ts
-│   │   ├── domain/
-│   │   │   ├── .gitkeep
-│   │   │   ├── errors.ts
-│   │   │   └── model.ts
-│   │   ├── index.ts
-│   │   ├── infrastructure/
-│   │   │   ├── .gitkeep
-│   │   │   ├── in-memory-outbound-repository.ts
-│   │   │   └── pg-outbound-repository.ts
-│   │   └── README.md
-│   └── shipping/
-│       ├── api/
-│       │   └── .gitkeep
-│       ├── application/
-│       │   └── .gitkeep
-│       ├── domain/
-│       │   └── .gitkeep
-│       ├── index.ts
-│       ├── infrastructure/
-│       │   └── .gitkeep
-│       └── README.md
-├── package-lock.json
-├── package.json
-├── README.md
-├── scripts/
-│   └── copy-migrations.mjs
-├── shared/
-│   ├── audit/
-│   │   ├── audit-trail.ts
-│   │   ├── in-memory-audit-trail.ts
-│   │   ├── index.ts
-│   │   └── pg-audit-trail.ts
-│   ├── context/
-│   │   ├── index.ts
-│   │   └── request-context.ts
-│   ├── database/
-│   │   ├── index.ts
-│   │   └── unit-of-work.ts
-│   ├── events/
-│   │   ├── event-bus.ts
-│   │   ├── index.ts
-│   │   ├── outbox-relay.ts
-│   │   ├── outbox.ts
-│   │   └── pg-outbox.ts
-│   ├── http/
-│   │   ├── idempotency-store.ts
-│   │   ├── idempotency.ts
-│   │   ├── index.ts
-│   │   └── pg-idempotency-store.ts
-│   ├── jobs/
-│   │   ├── daily-job.ts
-│   │   └── index.ts
-│   ├── kernel/
-│   │   ├── domain-event.ts
-│   │   ├── ids.ts
-│   │   ├── index.ts
-│   │   └── result.ts
-│   └── observability/
-│       ├── index.ts
-│       └── logger.ts
-├── tests/
-│   ├── contract/
-│   │   ├── audit-trail.contract.ts
-│   │   ├── audit-trail.test.ts
-│   │   ├── catalog-repository.contract.ts
-│   │   ├── catalog-repository.test.ts
-│   │   ├── idempotency-store.contract.ts
-│   │   ├── idempotency-store.test.ts
-│   │   ├── identity-repository.contract.ts
-│   │   ├── identity-repository.test.ts
-│   │   ├── inbound-repository.contract.ts
-│   │   ├── inbound-repository.test.ts
-│   │   ├── locations-repository.contract.ts
-│   │   ├── locations-repository.test.ts
-│   │   ├── outbound-repository.contract.ts
-│   │   ├── outbound-repository.test.ts
-│   │   ├── outbox.contract.ts
-│   │   ├── outbox.test.ts
-│   │   ├── session-repository.contract.ts
-│   │   ├── session-repository.test.ts
-│   │   ├── stock-ledger.contract.ts
-│   │   └── stock-ledger.test.ts
-│   ├── e2e/
-│   │   ├── audit-actor.test.ts
-│   │   ├── audit-http.test.ts
-│   │   ├── audit.pg.test.ts
-│   │   ├── catalog-api.test.ts
-│   │   ├── catalog-barcodes.test.ts
-│   │   ├── catalog-customers-api.test.ts
-│   │   ├── catalog-customers-schema.pg.test.ts
-│   │   ├── catalog-customers.test.ts
-│   │   ├── catalog-suppliers-api.test.ts
-│   │   ├── catalog-suppliers.test.ts
-│   │   ├── catalog.schema.pg.test.ts
-│   │   ├── catalog.test.ts
-│   │   ├── http.test.ts
-│   │   ├── idempotency.test.ts
-│   │   ├── identity-access.test.ts
-│   │   ├── identity-api.test.ts
-│   │   ├── identity-auth.test.ts
-│   │   ├── identity-users.test.ts
-│   │   ├── identity.schema.pg.test.ts
-│   │   ├── inbound-api.test.ts
-│   │   ├── inbound-asn-api.test.ts
-│   │   ├── inbound-asns.test.ts
-│   │   ├── inbound-orders.test.ts
-│   │   ├── inbound-schema.pg.test.ts
-│   │   ├── inventory-cycle-counts.api.test.ts
-│   │   ├── inventory-cycle-counts.test.ts
-│   │   ├── inventory-replenishment.api.test.ts
-│   │   ├── inventory-validation.test.ts
-│   │   ├── inventory.pg.test.ts
-│   │   ├── inventory.test.ts
-│   │   ├── ledger-integrity.test.ts
-│   │   ├── locations.api.test.ts
-│   │   ├── locations.schema.pg.test.ts
-│   │   ├── outbound-orders.test.ts
-│   │   ├── outbound-pick-confirmation.pg.test.ts
-│   │   ├── protection.test.ts
-│   │   ├── route-coverage.test.ts
-│   │   └── seed.pg.test.ts
-│   ├── helpers/
-│   │   └── serve.ts
-│   └── unit/
-│       ├── access-rules.test.ts
-│       ├── daily-job.test.ts
-│       ├── identity-access-model.test.ts
-│       ├── inbound-model.test.ts
-│       ├── locations.test.ts
-│       ├── master-data-references.test.ts
-│       ├── request-context.test.ts
-│       ├── scrypt-password-hasher.test.ts
-│       └── shutdown.test.ts
-├── tsconfig.build.json
-├── tsconfig.json
-└── vitest.config.ts
+├── .dependency-cruiser.cjs                                        # Architecture dependency rules for modules, shared code, and apps
+├── .dockerignore                                                  # Excludes local dependencies, environment files, and build output from Docker images
+├── .env                                                           # Local runtime settings for the API, migrations, and tests (not committed)
+├── .env.example                                                   # Sample environment template for required API and database settings
+├── .gitattributes                                                 # Defines Git line-ending, lockfile, and binary handling attributes
+├── .github/                                                       # GitHub repository automation configuration
+│   └── workflows/                                                 # GitHub Actions workflow definitions
+│       └── ci.yml                                                 # CI pipeline that installs dependencies, typechecks, checks module boundaries, and runs tests
+├── .gitignore                                                     # Ignores environment files, build output, coverage, dependencies, and editor state
+├── .husky/                                                        # Git hook configuration
+│   └── pre-commit                                                 # Runs staged lint and formatting checks before a Git commit
+├── .prettierignore                                                # Files intentionally excluded from repository formatting
+├── .prettierrc                                                    # Shared Prettier formatting configuration
+├── apps/                                                          # Application entrypoints and separately packaged user-facing applications
+│   ├── api/                                                       # Backend API application package
+│   │   └── src/                                                   # API composition, configuration, lifecycle, HTTP, security, and server entrypoints
+│   │       ├── access-rules.ts                                    # Defines route-level role and permission checks
+│   │       ├── app.ts                                             # Composes Express routes, event relay, HTTP server, and scheduled jobs
+│   │       ├── audit-routes.ts                                    # Exposes audit trail API routes
+│   │       ├── audit.ts                                           # Composes audit trail infrastructure for HTTP requests
+│   │       ├── config.ts                                          # Validates runtime environment variables
+│   │       ├── db.ts                                              # Configures the PostgreSQL pool and database connection
+│   │       ├── http.ts                                            # Defines health and readiness endpoints plus HTTP error handling
+│   │       ├── lifecycle.ts                                       # Coordinates shutdown of HTTP, jobs, event infrastructure, and database resources
+│   │       ├── main.ts                                            # Starts the API server and handles process signals
+│   │       ├── request-context.ts                                 # Creates request-scoped actor and trace context
+│   │       └── security.ts                                        # Defines authentication and authorization middleware
+│   ├── mobile-scanner/                                            # Placeholder package for the handheld warehouse scanning application
+│   │   └── README.md                                              # Module documentation and usage or boundary guidance
+│   └── web-admin/                                                 # React and Vite administration UI package
+│       ├── .gitignore                                             # Vite and Node ignore rules for dependencies, build output, and editor state
+│       ├── eslint.config.js                                       # React and Vite lint configuration for the admin UI
+│       ├── index.html                                             # HTML application entry document
+│       ├── package-lock.json                                      # Locked npm dependency tree for the admin UI
+│       ├── package.json                                           # Frontend scripts and dependencies for React, Vite, and Tailwind
+│       ├── public/                                                # Static browser assets copied directly into the frontend build
+│       │   ├── favicon.svg                                        # SVG icon or visual asset
+│       │   └── icons.svg                                          # SVG icon or visual asset
+│       ├── README.md                                              # Module documentation and usage or boundary guidance
+│       ├── src/                                                   # Frontend source code
+│       │   ├── App.tsx                                            # React TypeScript component
+│       │   ├── assets/                                            # Images and starter assets used by the admin UI
+│       │   │   ├── hero.png                                       # PNG image asset
+│       │   │   ├── react.svg                                      # SVG icon or visual asset
+│       │   │   └── vite.svg                                       # SVG icon or visual asset
+│       │   ├── components/                                        # Reusable page layout and visual components
+│       │   │   ├── layout/                                        # Shared application frame, header, and footer components
+│       │   │   │   ├── AppLayout.tsx                              # Reusable React component
+│       │   │   │   ├── SiteFooter.tsx                             # Reusable React component
+│       │   │   │   └── SiteHeader.tsx                             # Reusable React component
+│       │   │   └── ui/                                            # Reusable UI icons and brand components
+│       │   │       ├── ArrowIcon.tsx                              # Reusable React component
+│       │   │       └── BrandMark.tsx                              # Reusable React component
+│       │   ├── features/                                          # Feature-oriented frontend modules
+│       │   │   └── landing/                                       # Landing-page feature implementation
+│       │   │       ├── components/                                # Landing-page sections and warehouse dashboard preview components
+│       │   │       │   ├── DashboardPreview.tsx                   # Reusable React component
+│       │   │       │   ├── HeroSection.tsx                        # Reusable React component
+│       │   │       │   └── WorkflowSection.tsx                    # Reusable React component
+│       │   │       └── data/                                      # Sample data for landing-page warehouse previews
+│       │   │           └── previewData.ts                         # TypeScript implementation source
+│       │   ├── index.css                                          # Stylesheet and global design rules
+│       │   ├── main.tsx                                           # React TypeScript component
+│       │   └── pages/                                             # Top-level routed frontend pages
+│       │       └── LandingPage.tsx                                # Top-level React page
+│       ├── tsconfig.app.json                                      # TypeScript configuration for frontend source files
+│       ├── tsconfig.json                                          # Project references for the frontend TypeScript configuration
+│       ├── tsconfig.node.json                                     # TypeScript configuration for frontend build and tooling files
+│       └── vite.config.ts                                         # Vite configuration for the React and Tailwind frontend
+├── BACKEND_NOTES.txt                                              # Detailed design notes, implementation plans, and architectural trade-offs
+├── backend-structure.txt                                          # Backend layout summary and module/entity design guidance
+├── db/                                                            # Database migration, seed, and administrative tooling
+│   ├── check-ledger.ts                                            # Checks inventory ledger totals against cached stock balances
+│   ├── create-admin.ts                                            # Creates or updates an administrative identity user
+│   ├── migrate.ts                                                 # Applies numbered SQL migrations to the configured database
+│   ├── migrations/                                                # Ordered SQL schema migrations for the warehouse system
+│   │   ├── 000_platform.sql                                       # SQL migration for platform and infrastructure tables
+│   │   ├── 001_inventory.sql                                      # SQL migration for inventory ledger and stock tables
+│   │   ├── 002_inventory_movement_type_check.sql                  # SQL migration for inventory movement type constraints
+│   │   ├── 003_outbox_relay.sql                                   # SQL migration for outbox relay infrastructure
+│   │   ├── 004_idempotency_key.sql                                # SQL migration for idempotency key support
+│   │   ├── 005_inventory_warehouse_scope.sql                      # SQL migration for warehouse-scoped inventory constraints
+│   │   ├── 006_locations.sql                                      # SQL migration for warehouse, zone, and location tables
+│   │   ├── 007_catalog_items.sql                                  # SQL migration for catalog item and SKU tables
+│   │   ├── 008_catalog_barcodes.sql                               # SQL migration for catalog barcode tables
+│   │   ├── 009_identity_users.sql                                 # SQL migration for identity users
+│   │   ├── 010_identity_access.sql                                # SQL migration for identity access roles and permissions
+│   │   ├── 011_identity_sessions.sql                              # SQL migration for identity sessions
+│   │   ├── 012_audit.sql                                          # SQL migration for audit trail
+│   │   ├── 013_catalog_suppliers.sql                              # SQL migration for catalog suppliers
+│   │   ├── 014_catalog_customers.sql                              # SQL migration for catalog customers
+│   │   ├── 015_inbound_orders.sql                                 # SQL migration for inbound orders
+│   │   ├── 016_inbound_asn.sql                                    # SQL migration for advanced shipping notices
+│   │   ├── 017_outbound_orders.sql                                # SQL migration for outbound orders
+│   │   ├── 018_inventory_reservations.sql                         # SQL migration for inventory reservations
+│   │   ├── 019_outbound_pick_waves.sql                            # SQL migration for outbound pick waves
+│   │   ├── 020_outbound_pick_confirmation.sql                     # SQL migration for outbound pick confirmation
+│   │   ├── 021_outbound_packing.sql                               # SQL migration for outbound packing
+│   │   ├── 022_outbound_shipments.sql                             # SQL migration for outbound shipments
+│   │   ├── 023_outbound_packing_sessions.sql                      # SQL migration for outbound packing sessions
+│   │   ├── 024_backfill_outbound_pick_issue_status.sql            # SQL migration for outbound pick issue status backfill
+│   │   ├── 025_inventory_cycle_counts.sql                         # SQL migration for inventory cycle counts
+│   │   └── 026_inventory_replenishment.sql                        # SQL migration for inventory replenishment rules
+│   ├── seed.ts                                                    # Loads development seed data into the database
+│   └── seeds/                                                     # Development database seed data
+│       └── dev.sql                                                # SQL migration for database schema
+├── directory-structure.txt                                        # Current repository map with a role description for each path
+├── docker-compose.yml                                             # Local PostgreSQL and supporting development service configuration
+├── docs/                                                          # Architecture decisions and domain documentation
+│   ├── adr/                                                       # Architecture decision records for repository-wide design choices
+│   │   ├── 0001-modular-monolith.md                               # Markdown project documentation
+│   │   ├── 0002-inventory-ledger.md                               # Markdown project documentation
+│   │   ├── 0003-independent-frontend-packages.md                  # Markdown project documentation
+│   │   ├── 0004-tenancy-quantities-and-inventory-keys.md          # Markdown project documentation
+│   │   ├── 0005-access-control.md                                 # Markdown project documentation
+│   │   ├── 0006-sessions-and-login.md                             # Markdown project documentation
+│   │   ├── 0007-route-protection.md                               # Markdown project documentation
+│   │   ├── 0008-audit-trail-and-request-context.md                # Markdown project documentation
+│   │   ├── 0009-inbound-orders-blocked-locations-and-tracking.md  # Markdown project documentation
+│   │   ├── 0010-asn.md                                            # Markdown project documentation
+│   │   ├── 0011-cycle-count-workflow.md                           # Markdown project documentation
+│   │   ├── 0012-replenishment-rules-and-tasks.md                  # Markdown project documentation
+│   │   └── 0013-external-integration-scope.md                     # Markdown project documentation
+│   └── domain/                                                    # Shared warehouse-domain documentation
+│       └── glossary.md                                            # Markdown project documentation
+├── eslint.config.js                                               # Root ESLint configuration for backend TypeScript
+├── infra/                                                         # Container image and runtime infrastructure configuration
+│   ├── docker-entrypoint.sh                                       # Runs database migrations before the API container starts
+│   └── Dockerfile                                                 # Multi-stage container definition for the API service
+├── integrations/                                                  # External-system adapter placeholders
+│   ├── carriers/                                                  # Future carrier and shipping integration adapters
+│   │   └── index.ts                                               # Public TypeScript exports for this package
+│   ├── edi/                                                       # Future EDI document exchange adapters
+│   │   └── index.ts                                               # Public TypeScript exports for this package
+│   └── erp/                                                       # Future ERP integration adapters
+│       └── index.ts                                               # Public TypeScript exports for this package
+├── modules/                                                       # Business-capability modules using modular-monolith boundaries
+│   ├── catalog/                                                   # Product catalog, units, categories, suppliers, customers, and barcode support
+│   │   ├── api/                                                   # Catalog HTTP routes
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   └── routes.ts                                          # HTTP route definitions and request handling
+│   │   ├── application/                                           # Catalog use cases, queries, ports, and supporting rules
+│   │   │   ├── barcode-service.ts                                 # Application use case or service implementation
+│   │   │   ├── category-service.ts                                # Application use case or service implementation
+│   │   │   ├── customer-service.ts                                # Application use case or service implementation
+│   │   │   ├── item-service.ts                                    # Application use case or service implementation
+│   │   │   ├── ports.ts                                           # Application use case or service implementation
+│   │   │   ├── queries.ts                                         # Application use case or service implementation
+│   │   │   ├── supplier-service.ts                                # Application use case or service implementation
+│   │   │   ├── support.ts                                         # Application use case or service implementation
+│   │   │   └── uom-service.ts                                     # Application use case or service implementation
+│   │   ├── domain/                                                # Catalog entities, validation errors, and domain models
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── errors.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   └── model.ts                                           # Domain model, event, error, or rule implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   ├── infrastructure/                                        # Catalog repository implementations and test adapters
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── in-memory-catalog-repository.ts                    # Persistence or external infrastructure implementation
+│   │   │   └── pg-catalog-repository.ts                           # Persistence or external infrastructure implementation
+│   │   └── README.md                                              # Module documentation and usage or boundary guidance
+│   ├── identity/                                                  # Users, roles, permissions, authentication, sessions, and access control
+│   │   ├── api/                                                   # Identity and authentication HTTP routes
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   └── routes.ts                                          # HTTP route definitions and request handling
+│   │   ├── application/                                           # Identity use cases, access checks, tokens, and user management
+│   │   │   ├── access-service.ts                                  # Application use case or service implementation
+│   │   │   ├── auth-service.ts                                    # Application use case or service implementation
+│   │   │   ├── ports.ts                                           # Application use case or service implementation
+│   │   │   ├── support.ts                                         # Application use case or service implementation
+│   │   │   ├── tokens.ts                                          # Application use case or service implementation
+│   │   │   └── user-service.ts                                    # Application use case or service implementation
+│   │   ├── domain/                                                # Identity entities, permissions, errors, and domain models
+│   │   │   ├── errors.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   └── model.ts                                           # Domain model, event, error, or rule implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   ├── infrastructure/                                        # Identity and session persistence plus password hashing implementations
+│   │   │   ├── in-memory-identity-repository.ts                   # Persistence or external infrastructure implementation
+│   │   │   ├── in-memory-session-repository.ts                    # Persistence or external infrastructure implementation
+│   │   │   ├── pg-identity-repository.ts                          # Persistence or external infrastructure implementation
+│   │   │   ├── pg-session-repository.ts                           # Persistence or external infrastructure implementation
+│   │   │   └── scrypt-password-hasher.ts                          # Persistence or external infrastructure implementation
+│   │   └── README.md                                              # Module documentation and usage or boundary guidance
+│   ├── inbound/                                                   # Purchase orders, receipts, ASN workflows, and inbound tracking
+│   │   ├── api/                                                   # Inbound HTTP routes
+│   │   │   └── routes.ts                                          # HTTP route definitions and request handling
+│   │   ├── application/                                           # Inbound use cases, ports, and supporting rules
+│   │   │   ├── asn-service.ts                                     # Application use case or service implementation
+│   │   │   ├── order-service.ts                                   # Application use case or service implementation
+│   │   │   ├── ports.ts                                           # Application use case or service implementation
+│   │   │   └── support.ts                                         # Application use case or service implementation
+│   │   ├── domain/                                                # Inbound entities, errors, and domain models
+│   │   │   ├── errors.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   └── model.ts                                           # Domain model, event, error, or rule implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   ├── infrastructure/                                        # Inbound persistence and master-data implementations
+│   │   │   ├── in-memory-inbound-repository.ts                    # Persistence or external infrastructure implementation
+│   │   │   ├── master-data-directory.ts                           # Persistence or external infrastructure implementation
+│   │   │   └── pg-inbound-repository.ts                           # Persistence or external infrastructure implementation
+│   │   └── README.md                                              # Module documentation and usage or boundary guidance
+│   ├── inventory/                                                 # Stock ledger, transfers, adjustments, reservations, cycle counts, and replenishment
+│   │   ├── api/                                                   # Inventory HTTP routes
+│   │   │   └── routes.ts                                          # HTTP route definitions and request handling
+│   │   ├── application/                                           # Inventory use cases, ledger audit, replenishment, and ports
+│   │   │   ├── adjust-stock.ts                                    # Application use case or service implementation
+│   │   │   ├── check-ledger-integrity.ts                          # Application use case or service implementation
+│   │   │   ├── cycle-count-service.ts                             # Application use case or service implementation
+│   │   │   ├── ports.ts                                           # Application use case or service implementation
+│   │   │   ├── replenishment-service.ts                           # Application use case or service implementation
+│   │   │   └── transfer-stock.ts                                  # Application use case or service implementation
+│   │   ├── domain/                                                # Inventory movements, reservations, cycle counts, and domain rules
+│   │   │   ├── cycle-count.ts                                     # Domain model, event, error, or rule implementation
+│   │   │   ├── errors.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   ├── events.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   ├── replenishment.ts                                   # Domain model, event, error, or rule implementation
+│   │   │   ├── stock-movement.ts                                  # Domain model, event, error, or rule implementation
+│   │   │   └── stock-reservation.ts                               # Domain model, event, error, or rule implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   └── infrastructure/                                        # PostgreSQL and in-memory inventory repository implementations
+│   │       ├── in-memory-cycle-count-repository.ts                # Persistence or external infrastructure implementation
+│   │       ├── in-memory-ledger.ts                                # Persistence or external infrastructure implementation
+│   │       ├── in-memory-replenishment-repository.ts              # Persistence or external infrastructure implementation
+│   │       ├── master-data-references.ts                          # Persistence or external infrastructure implementation
+│   │       ├── pg-cycle-count-repository.ts                       # Persistence or external infrastructure implementation
+│   │       ├── pg-ledger-auditor.ts                               # Persistence or external infrastructure implementation
+│   │       ├── pg-replenishment-repository.ts                     # Persistence or external infrastructure implementation
+│   │       └── pg-stock-ledger.ts                                 # Persistence or external infrastructure implementation
+│   ├── locations/                                                 # Warehouses, zones, storage locations, and reference-data operations
+│   │   ├── api/                                                   # Location-management HTTP routes
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   └── routes.ts                                          # HTTP route definitions and request handling
+│   │   ├── application/                                           # Location use cases, queries, ports, and supporting rules
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── location-service.ts                                # Application use case or service implementation
+│   │   │   ├── ports.ts                                           # Application use case or service implementation
+│   │   │   ├── queries.ts                                         # Application use case or service implementation
+│   │   │   ├── reference-data-service.ts                          # Application use case or service implementation
+│   │   │   ├── support.ts                                         # Application use case or service implementation
+│   │   │   ├── warehouse-service.ts                               # Application use case or service implementation
+│   │   │   └── zone-service.ts                                    # Application use case or service implementation
+│   │   ├── domain/                                                # Location entities, validation errors, and domain models
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── errors.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   └── model.ts                                           # Domain model, event, error, or rule implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   ├── infrastructure/                                        # Location persistence implementations
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── in-memory-locations-repository.ts                  # Persistence or external infrastructure implementation
+│   │   │   └── pg-locations-repository.ts                         # Persistence or external infrastructure implementation
+│   │   └── README.md                                              # Module documentation and usage or boundary guidance
+│   ├── outbound/                                                  # Orders, allocations, pick waves, packing, and shipment workflows
+│   │   ├── api/                                                   # Outbound HTTP routes
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   └── routes.ts                                          # HTTP route definitions and request handling
+│   │   ├── application/                                           # Outbound use cases, packing, pick-wave, and ports
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── order-service.ts                                   # Application use case or service implementation
+│   │   │   ├── packing-service.ts                                 # Application use case or service implementation
+│   │   │   ├── pick-wave-service.ts                               # Application use case or service implementation
+│   │   │   └── ports.ts                                           # Application use case or service implementation
+│   │   ├── domain/                                                # Outbound entities, errors, and domain models
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── errors.ts                                          # Domain model, event, error, or rule implementation
+│   │   │   └── model.ts                                           # Domain model, event, error, or rule implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   ├── infrastructure/                                        # Outbound persistence implementations
+│   │   │   ├── .gitkeep                                           # Keeps this currently empty directory in version control
+│   │   │   ├── in-memory-outbound-repository.ts                   # Persistence or external infrastructure implementation
+│   │   │   └── pg-outbound-repository.ts                          # Persistence or external infrastructure implementation
+│   │   └── README.md                                              # Module documentation and usage or boundary guidance
+│   └── shipping/                                                  # Future carrier, label, tracking, and shipment services
+│       ├── api/                                                   # Future shipping HTTP routes
+│       │   └── .gitkeep                                           # Keeps this currently empty directory in version control
+│       ├── application/                                           # Future shipping use cases and ports
+│       │   └── .gitkeep                                           # Keeps this currently empty directory in version control
+│       ├── domain/                                                # Future shipping entities and rules
+│       │   └── .gitkeep                                           # Keeps this currently empty directory in version control
+│       ├── index.ts                                               # Public TypeScript exports for this package
+│       ├── infrastructure/                                        # Future shipping persistence implementations
+│       │   └── .gitkeep                                           # Keeps this currently empty directory in version control
+│       └── README.md                                              # Module documentation and usage or boundary guidance
+├── package-lock.json                                              # Locked npm dependency tree for the root workspace
+├── package.json                                                   # Root scripts, npm dependencies, and workspace tooling configuration
+├── README.md                                                      # Project overview, setup instructions, configuration, and usage
+├── scripts/                                                       # Build and deployment helper scripts
+│   └── copy-migrations.mjs                                        # Project file
+├── shared/                                                        # Cross-module infrastructure, kernel primitives, and shared runtime services
+│   ├── audit/                                                     # Audit trail contracts and persistence implementations
+│   │   ├── audit-trail.ts                                         # Shared audit trail implementation or contract
+│   │   ├── in-memory-audit-trail.ts                               # Shared audit trail implementation or contract
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   └── pg-audit-trail.ts                                      # Shared audit trail implementation or contract
+│   ├── context/                                                   # Request-scoped context propagation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   └── request-context.ts                                     # Request context implementation or export
+│   ├── database/                                                  # Unit-of-work and shared database abstractions
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   └── unit-of-work.ts                                        # Shared database unit-of-work implementation
+│   ├── events/                                                    # In-process events, outbox storage, and outbox relay
+│   │   ├── event-bus.ts                                           # Shared event, relay, or outbox implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   ├── outbox-relay.ts                                        # Shared event, relay, or outbox implementation
+│   │   ├── outbox.ts                                              # Shared event, relay, or outbox implementation
+│   │   └── pg-outbox.ts                                           # Shared event, relay, or outbox implementation
+│   ├── http/                                                      # HTTP middleware and idempotency storage
+│   │   ├── idempotency-store.ts                                   # Shared HTTP middleware or idempotency implementation
+│   │   ├── idempotency.ts                                         # Shared HTTP middleware or idempotency implementation
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   └── pg-idempotency-store.ts                                # Shared HTTP middleware or idempotency implementation
+│   ├── jobs/                                                      # Scheduled and recurring background job utilities
+│   │   ├── daily-job.ts                                           # Shared background job implementation
+│   │   └── index.ts                                               # Public TypeScript exports for this package
+│   ├── kernel/                                                    # Cross-module domain types, IDs, and result helpers
+│   │   ├── domain-event.ts                                        # Shared kernel primitive or contract
+│   │   ├── ids.ts                                                 # Shared kernel primitive or contract
+│   │   ├── index.ts                                               # Public TypeScript exports for this package
+│   │   └── result.ts                                              # Shared kernel primitive or contract
+│   └── observability/                                             # Structured logging and observability utilities
+│       ├── index.ts                                               # Public TypeScript exports for this package
+│       └── logger.ts                                              # Structured logging implementation
+├── tests/                                                         # Repository contract, end-to-end, integration, and unit tests
+│   ├── contract/                                                  # Contract tests for shared and module repository behavior
+│   │   ├── audit-trail.contract.ts                                # Test coverage for audit trail behavior
+│   │   ├── audit-trail.test.ts                                    # Test coverage for audit trail behavior
+│   │   ├── catalog-repository.contract.ts                         # Test coverage for catalog repository behavior
+│   │   ├── catalog-repository.test.ts                             # Test coverage for catalog repository behavior
+│   │   ├── idempotency-store.contract.ts                          # Test coverage for idempotency store behavior
+│   │   ├── idempotency-store.test.ts                              # Test coverage for idempotency store behavior
+│   │   ├── identity-repository.contract.ts                        # Test coverage for identity repository behavior
+│   │   ├── identity-repository.test.ts                            # Test coverage for identity repository behavior
+│   │   ├── inbound-repository.contract.ts                         # Test coverage for inbound repository behavior
+│   │   ├── inbound-repository.test.ts                             # Test coverage for inbound repository behavior
+│   │   ├── locations-repository.contract.ts                       # Test coverage for locations repository behavior
+│   │   ├── locations-repository.test.ts                           # Test coverage for locations repository behavior
+│   │   ├── outbound-repository.contract.ts                        # Test coverage for outbound repository behavior
+│   │   ├── outbound-repository.test.ts                            # Test coverage for outbound repository behavior
+│   │   ├── outbox.contract.ts                                     # Test coverage for outbox behavior
+│   │   ├── outbox.test.ts                                         # Test coverage for outbox behavior
+│   │   ├── session-repository.contract.ts                         # Test coverage for session repository behavior
+│   │   ├── session-repository.test.ts                             # Test coverage for session repository behavior
+│   │   ├── stock-ledger.contract.ts                               # Test coverage for stock ledger behavior
+│   │   └── stock-ledger.test.ts                                   # Test coverage for stock ledger behavior
+│   ├── e2e/                                                       # End-to-end API and database integration tests
+│   │   ├── audit-actor.test.ts                                    # Test coverage for audit actor behavior
+│   │   ├── audit-http.test.ts                                     # Test coverage for audit http behavior
+│   │   ├── audit.pg.test.ts                                       # Test coverage for audit pg behavior
+│   │   ├── catalog-api.test.ts                                    # Test coverage for catalog api behavior
+│   │   ├── catalog-barcodes.test.ts                               # Test coverage for catalog barcodes behavior
+│   │   ├── catalog-customers-api.test.ts                          # Test coverage for catalog customers api behavior
+│   │   ├── catalog-customers-schema.pg.test.ts                    # Test coverage for catalog customers schema pg behavior
+│   │   ├── catalog-customers.test.ts                              # Test coverage for catalog customers behavior
+│   │   ├── catalog-suppliers-api.test.ts                          # Test coverage for catalog suppliers api behavior
+│   │   ├── catalog-suppliers.test.ts                              # Test coverage for catalog suppliers behavior
+│   │   ├── catalog.schema.pg.test.ts                              # Test coverage for catalog schema pg behavior
+│   │   ├── catalog.test.ts                                        # Test coverage for catalog behavior
+│   │   ├── http.test.ts                                           # Test coverage for http behavior
+│   │   ├── idempotency.test.ts                                    # Test coverage for idempotency behavior
+│   │   ├── identity-access.test.ts                                # Test coverage for identity access behavior
+│   │   ├── identity-api.test.ts                                   # Test coverage for identity api behavior
+│   │   ├── identity-auth.test.ts                                  # Test coverage for identity auth behavior
+│   │   ├── identity-users.test.ts                                 # Test coverage for identity users behavior
+│   │   ├── identity.schema.pg.test.ts                             # Test coverage for identity schema pg behavior
+│   │   ├── inbound-api.test.ts                                    # Test coverage for inbound api behavior
+│   │   ├── inbound-asn-api.test.ts                                # Test coverage for inbound asn api behavior
+│   │   ├── inbound-asns.test.ts                                   # Test coverage for inbound asns behavior
+│   │   ├── inbound-orders.test.ts                                 # Test coverage for inbound orders behavior
+│   │   ├── inbound-schema.pg.test.ts                              # Test coverage for inbound schema pg behavior
+│   │   ├── inventory-cycle-counts.api.test.ts                     # Test coverage for inventory cycle counts api behavior
+│   │   ├── inventory-cycle-counts.test.ts                         # Test coverage for inventory cycle counts behavior
+│   │   ├── inventory-replenishment.api.test.ts                    # Test coverage for inventory replenishment api behavior
+│   │   ├── inventory-validation.test.ts                           # Test coverage for inventory validation behavior
+│   │   ├── inventory.pg.test.ts                                   # Test coverage for inventory pg behavior
+│   │   ├── inventory.test.ts                                      # Test coverage for inventory behavior
+│   │   ├── ledger-integrity.test.ts                               # Test coverage for ledger integrity behavior
+│   │   ├── locations.api.test.ts                                  # Test coverage for locations api behavior
+│   │   ├── locations.schema.pg.test.ts                            # Test coverage for locations schema pg behavior
+│   │   ├── outbound-orders.test.ts                                # Test coverage for outbound orders behavior
+│   │   ├── outbound-pick-confirmation.pg.test.ts                  # Test coverage for outbound pick confirmation pg behavior
+│   │   ├── protection.test.ts                                     # Test coverage for protection behavior
+│   │   ├── route-coverage.test.ts                                 # Test coverage for route coverage behavior
+│   │   └── seed.pg.test.ts                                        # Test coverage for seed pg behavior
+│   ├── helpers/                                                   # Shared HTTP and test-server helpers
+│   │   └── serve.ts                                               # TypeScript implementation source
+│   └── unit/                                                      # Focused unit tests for business rules and runtime behavior
+│       ├── access-rules.test.ts                                   # Test coverage for access rules behavior
+│       ├── daily-job.test.ts                                      # Test coverage for daily job behavior
+│       ├── identity-access-model.test.ts                          # Test coverage for identity access model behavior
+│       ├── inbound-model.test.ts                                  # Test coverage for inbound model behavior
+│       ├── locations.test.ts                                      # Test coverage for locations behavior
+│       ├── master-data-references.test.ts                         # Test coverage for master data references behavior
+│       ├── request-context.test.ts                                # Test coverage for request context behavior
+│       ├── scrypt-password-hasher.test.ts                         # Test coverage for scrypt password hasher behavior
+│       └── shutdown.test.ts                                       # Test coverage for shutdown behavior
+├── tsconfig.build.json                                            # Build-only TypeScript configuration for compiling backend JavaScript
+├── tsconfig.json                                                  # Shared TypeScript project configuration
+└── vitest.config.ts                                               # Vitest test discovery and runtime configuration
