@@ -10,8 +10,12 @@ const MIGRATION_LOCK_ID = 727_001; // arbitrary constant; serialises concurrent 
 const checksum = (sql: string) => createHash("sha256").update(sql).digest("hex");
 const normalise = (sql: string) => sql.replace(/\r\n/g, "\n");
 
+// Prefer a direct (unpooled) connection when available: pg_advisory_lock is session-scoped.
 const client = new pg.Client({
-  connectionString: process.env.DATABASE_URL ?? "postgres://wms:wms@localhost:5432/wms",
+  connectionString:
+    process.env.DATABASE_URL_UNPOOLED ??
+    process.env.DATABASE_URL ??
+    "postgres://wms:wms@localhost:5432/wms",
 });
 await client.connect();
 

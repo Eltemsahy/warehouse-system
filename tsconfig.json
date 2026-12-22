@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["apps/api", "modules", "shared", "integrations", "db", "tests"]
+  "include": ["api", "apps/api", "modules", "shared", "integrations", "db", "tests"]
 }
