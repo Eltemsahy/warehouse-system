@@ -1,0 +1,320 @@
+@startuml WMS_End_To_End_Activity_Diagram
+' ============================================================================
+' Warehouse & Logistics Management System (WMS) - UML 2.5 Activity Diagram
+' Pure-ASCII Universal Activity v2 Syntax (Compatible with all PlantUML tools)
+' ============================================================================
+
+scale max 2400 width
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 12
+skinparam defaultFontName "Segoe UI"
+
+skinparam title {
+  FontSize 18
+  FontColor #0F172A
+  FontStyle bold
+}
+
+skinparam header {
+  FontSize 11
+  FontColor #475569
+}
+
+skinparam activity {
+  BackgroundColor #FFFFFF
+  BorderColor #1E293B
+  BorderThickness 1.5
+  FontColor #0F172A
+  FontSize 11
+
+  StartColor #0F172A
+  EndColor #0F172A
+  BarColor #0F172A
+
+  DiamondBackgroundColor #FEF3C7
+  DiamondBorderColor #B45309
+  DiamondFontColor #0F172A
+  DiamondFontSize 10
+
+  ArrowColor #1E293B
+  ArrowThickness 1.4
+  ArrowFontColor #0F172A
+  ArrowFontSize 10
+}
+
+skinparam partition {
+  BorderColor #334155
+  BorderThickness 1.8
+  FontColor #0F172A
+  FontSize 13
+  FontStyle bold
+}
+
+skinparam legend {
+  BackgroundColor #F8FAFC
+  BorderColor #334155
+  FontSize 10
+  FontColor #0F172A
+}
+
+header University Database Systems Project - UML 2.5 Activity Workflow Across All 7 PostgreSQL Schemas
+title Warehouse & Logistics Management System (WMS) - End-to-End UML 2.5 Activity Diagram
+
+start
+
+' ============================================================================
+' PHASE 1: AUTHENTICATION, RBAC & IDEMPOTENCY PIPELINE
+' ============================================================================
+partition "Phase 1 - Authentication, RBAC and Idempotency Guard (identity and platform)" #EEF2FF {
+
+  :<b>[Warehouse Staff / Web GUI]</b>
+  Sign In via POST /identity/login (username, password);
+
+  if (Brute-Force Lockout Active?\n5+ user fails or 20+ IP fails in 15m) then (Yes - Locked)
+    :<b>[REJECTED - HTTP 429]</b>
+    Append identity.login_attempt and return Retry-After;
+    stop
+  else (No - Check Credential)
+  endif
+
+  if (Valid scrypt Password and ACTIVE User?) then (No - Invalid)
+    :<b>[REJECTED - HTTP 401]</b>
+    Run timing-safe dummy hash and reject login;
+    stop
+  else (Yes - Authenticated)
+    :<b>[PostgreSQL: identity.session]</b>
+    Issue 256-bit Opaque Token (store SHA-256 hash, 12h TTL);
+  endif
+
+  :<b>[Authenticated Staff / Scanner]</b>
+  Send Mutating Request with Bearer Token and Idempotency-Key;
+
+  if (protect() Check: Active Session,\nRole Permission and Warehouse Grant?) then (No - Denied)
+    :<b>[REJECTED - HTTP 401 or 403]</b>
+    Fail Closed (Zero Database Mutations);
+    stop
+  else (Yes - Authorized)
+  endif
+
+  if (Idempotency-Key Already Exists\nin platform.idempotency_key?) then (Yes - Existing Key)
+    if (Payload SHA-256 Matches Completed Request?) then (Yes - Safe Retry)
+      :<b>[REPLAYED - Idempotent-Replayed: true]</b>
+      Return Stored 2xx/4xx JSON Without Re-Executing;
+      stop
+    else (No - In-Flight or Mismatch)
+      :<b>[REJECTED - HTTP 409 or 422]</b>
+      Refuse Concurrent or Mismatched Key Reuse;
+      stop
+    endif
+  else (No - New Key)
+    :Claim (Idempotency-Key, user_id) in platform.idempotency_key;
+  endif
+}
+
+' ============================================================================
+' PHASE 2: MASTER DATA, INBOUND PURCHASE ORDERS & SUPPLIER ASNs
+' ============================================================================
+partition "Phase 2 - Master Data, Inbound Orders and Supplier ASNs (locations, catalog and inbound)" #F0F9FF {
+
+  :<b>[Locations and Catalog Public Facades]</b>
+  Validate ACTIVE Warehouse, Same-Warehouse Zone/Bin (Composite FK),
+  Items (SKUs, Base and Pack UoMs, Barcodes), Suppliers and Customers
+  <i>(Cross-schema soft references verified via public module ports)</i>;
+
+  :<b>[Warehouse Manager - inbound.inbound_order]</b>
+  Create Inbound Order (IB-00000001+, PO with active supplier or TRANSFER)
+  and Freeze expected_base_qty = expected_qty * qty_in_base (Status: EXPECTED);
+
+  if (Supplier Announces Shipment Ahead of Arrival?) then (Yes - Announce ASN)
+    :<b>[PostgreSQL ACID Tx - inbound.asn and asn_line]</b>
+    1. Deduplicate live carrier and tracking per order
+    2. PL/pgSQL trigger verifies ASN line matches order line SKU and UoM
+    3. Insert append-only asn_line and update Order to ARRIVING (version + 1);
+  else (No - Stay EXPECTED)
+  endif
+}
+
+' ============================================================================
+' PHASE 3: INVENTORY CONTROL, BLIND CYCLE COUNTS & REPLENISHMENT
+' ============================================================================
+partition "Phase 3 - Inventory Ledger, Blind Cycle Counts and Replenishment (inventory)" #ECFDF5 {
+
+  split
+    :<b>[3A. Stock Adjustment or Bin Transfer]</b>
+    Enforce RULE-04 Master-Data Direction:
+    * Adding Stock (IN): Warehouse, SKU and Bin must be ACTIVE and AVAILABLE
+    * Removing Stock (OUT): Existence only (allows draining BLOCKED/retired bins);
+
+    :<b>[PgStockLedger ACID Transaction]</b>
+    1. Sort keys lexicographically by (warehouse_id, sku, location_id) to prevent deadlocks
+    2. Insert StockAdjusted or StockTransferred into platform.outbox
+    3. Append immutable row(s) to inventory.stock_movements
+    4. Update inventory.stock_levels (CHECK quantity >= 0, version + 1);
+
+    if (Resulting Balance >= Active Reservations and >= 0?) then (Yes)
+      :<b>[COMMITTED]</b>
+      Save Movement Ledger and Cached Stock Balance;
+    else (No - Overdraft)
+      :<b>[ROLLED BACK - HTTP 422]</b>
+      Throw InsufficientStockError;
+      stop
+    endif
+
+  split again
+    :<b>[3B. Blind Cycle Count Workflow]</b>
+    Start Location Count Batch (capture snapshot_version)
+    and Hide Expected Quantities while Status = COUNTING;
+
+    :<b>[Inventory Controller]</b>
+    Submit Physical Counted Quantities for All SKUs in Batch;
+
+    if (All Line Variances == 0?) then (Yes - Exact Match)
+      :Mark Cycle Count COMPLETED Immediately;
+    else (No - Variance Found)
+      :Mark Status = PENDING_APPROVAL
+      and Await Review by a Second User;
+
+      if (Approver != Submitter AND\nstock_levels.version == snapshot_version?) then (Valid Approval)
+        :<b>[PostgreSQL ACID Tx]</b>
+        Enforce CHECK (approved_by != submitted_by),
+        Mark APPROVED and Post Atomic ADJUSTMENT Movements;
+      else (Stale Snapshot or Rejected)
+        :Mark Count STALE or REJECTED
+        (Require Fresh Count Batch - Zero Ledger Drift);
+      endif
+    endif
+
+  split again
+    :<b>[3C. Min/Max Bin Replenishment]</b>
+    Explicitly Evaluate Active Rules for Pickable Destination Bins;
+
+    if (Pick Bin Available Stock <= minimum_quantity?) then (Yes - Below Min)
+      :Select Non-Pickable Storage Bin with Highest Available Stock,
+      Reserve Quantity Immediately and Create 1 OPEN Replenishment Task;
+
+      if (Operator Completes Task AND\nDest Stock + Qty <= maximum_quantity?) then (Complete)
+        :<b>[PostgreSQL ACID Tx]</b>
+        Consume Reservation and Post Atomic TRANSFER_OUT / TRANSFER_IN;
+      else (Cancel or Exceeds Max)
+        :Cancel Task and Release Source Stock Reservation;
+      endif
+    else (No - Sufficient Stock)
+    endif
+  end split
+}
+
+' ============================================================================
+' PHASE 4: OUTBOUND ORDER FULFILLMENT (ALLOCATE -> PICK -> PACK -> SHIP)
+' ============================================================================
+partition "Phase 4 - Outbound Orders, Wave Picking, Carton Packing and Shipping (outbound)" #FFF1F2 {
+
+  :<b>[Warehouse Manager - outbound.sales_order]</b>
+  Create Sales Order (OB-00000001+) with Immutable JSON Address Snapshots
+  (ship_to, bill_to) and Append Initial Row to order_status_history (Status: OPEN);
+
+  if (Order Placed on Administrative or Credit Hold?) then (Yes - ON_HOLD)
+    :Record Active order_hold and Preserve status_before_hold
+    Until Authorized Hold Release;
+  else (No - Ready)
+  endif
+
+  :<b>[Allocation Service - inventory.stock_reservations]</b>
+  Lock stock_levels in Location Code Order and Reserve (on_hand - active_reserved);
+
+  if (All Order Lines Fully Reserved?) then (No - Partial Stock)
+    :Mark Order BACKORDERED
+    (Await Replenishment and Re-Allocate);
+    stop
+  else (Yes - Fully Reserved)
+    :Mark Sales Order ALLOCATED;
+  endif
+
+  :<b>[Wave Planning - outbound.pick_wave]</b>
+  Release Allocated Order(s) into Pick Wave (WV-00000001+),
+  Generate Bin-Sorted Pick Tasks and Update Order to PICKING;
+
+  repeat
+    :<b>[Order Picker]</b>
+    Walk to Bin Coordinate (aisle/bay/level/position) and
+    Scan Barcode (resolve canonical SKU and qtyInBase);
+
+    :Confirm Picked Quantity in Shared Transaction (pick_task + idempotency);
+
+    if (Picked Quantity < Allocated Quantity?) then (Yes - Short Pick)
+      :Trim or Release Unused Reservation and
+      Leave Unpicked Remainder Backordered;
+    else (No - Full Pick)
+      :Retain Active Stock Reservation
+      <i>(Picked Stock Stays Reserved - No ISSUE Posted Yet!)</i>;
+    endif
+  repeat while (More Open Pick Tasks Remaining in Wave?) is (Yes)
+
+  :<b>[Packer - outbound.pack_session]</b>
+  Start Order Packing Session and Pack Verified Items into Managed Carton Types
+  (pack_carton and pack_carton_line);
+
+  :<b>[Close Packing Session - Atomic Settlement Transaction]</b>
+  1. Verify total packed base quantities == confirmed picked quantities
+  2. Update stock_reservations status = CONSUMED
+  3. Append ISSUE (-qty) to stock_movements and decrement stock_levels
+  4. Enqueue StockAdjusted to platform.outbox
+  5. Freeze pack_session = CLOSED (triggers lock cartons) and Order = PACKED;
+
+  :<b>[Shipping / Packer - outbound.shipment]</b>
+  Record Carrier and Tracking Number in Immutable Shipment Table
+  and Update Sales Order to SHIPPED;
+}
+
+' ============================================================================
+' PHASE 5: PARALLEL AUDIT COMMIT, OUTBOX RELAY & NIGHTLY RECONCILIATION
+' ============================================================================
+partition "Phase 5 - Audit Commit, Transactional Outbox Relay and Nightly Reconciliation (platform and jobs)" #FFFBEB {
+
+  fork
+    :<b>[HTTP and Audit Pipeline]</b>
+    1. Save final HTTP status and JSON in platform.idempotency_key (24h TTL)
+    2. Append actor, route action, entity ID and X-Request-Id to platform.audit_log
+       <i>(append-only trigger, zero passwords or raw bodies stored)</i>
+    3. Return HTTP 200/201 Response to Client;
+
+  fork again
+    :<b>[Async Transactional Outbox Relay]</b>
+    Poll unpublished events in platform.outbox using
+    SELECT ... FOR UPDATE SKIP LOCKED;
+
+    if (Domain Event Subscriber Succeeds?) then (Yes)
+      :Set published_at = now() and Commit Batch;
+    else (No - Delivery Failure)
+      :Retry with Exponential Backoff (1s to 5m)
+      and Move to platform.outbox_dead_letter After 8 Failures;
+    endif
+
+  fork again
+    :<b>[Nightly Ledger Integrity Job (02:00 UTC)]</b>
+    Execute Single-Snapshot FULL OUTER JOIN Comparing
+    SUM(stock_movements.quantity_delta) vs stock_levels.quantity
+    per (warehouse_id, sku, location_id);
+
+    if (Any Discrepancy Rows Found?) then (0 Rows - Balanced)
+      :Log INFO: Ledger and Cached Stock 100% Consistent;
+    else (Discrepancy Found)
+      :Log ERROR Alert and Exit Code 1
+      <i>(Resolve via New Compensating ADJUSTMENT, Never Direct SQL Edit)</i>;
+    endif
+  end fork
+}
+
+stop
+
+legend bottom
+  |= Symbol |= UML 2.5 Meaning in WMS Activity Workflow |
+  |  Solid Circle / Bullseye  | Initial Node (start) and Activity Final Node (stop) |
+  |  Amber Diamond  | Decision / Guard Condition (RBAC, Idempotency, Overdraft, Dual-User Variance, Allocation, Short-Pick) |
+  |  Split Bars (Phase 3)  | Alternative Inventory Control Workflows (Adjust/Transfer, Blind Cycle Count, Replenishment) |
+  |  Repeat Loop (Phase 4)  | Iterative Barcode-Guided Wave Picking Across Bins |
+  |  Fork / Join Bars (Phase 5)  | Concurrent Audit Completion, Async Outbox Relay and Nightly Ledger Reconciliation |
+endlegend
+
+@enduml

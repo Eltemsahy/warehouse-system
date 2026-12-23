@@ -1,0 +1,1270 @@
+@startuml
+title Warehouse & Logistics Management System (WMS) — UML 2.5 Class Diagram
+header University Database Systems Project • 7 Bounded Schemas (53 Tables) • Domain Models, Services, Hexagonal Ports, Shared Kernel & Planned Scaffolds
+
+top to bottom direction
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+skinparam nodesep 30
+skinparam ranksep 42
+hide empty members
+
+<style>
+document {
+  BackgroundColor #FFFFFF
+}
+title {
+  FontSize 18
+  FontStyle bold
+  FontColor #0F172A
+  Margin 10
+}
+header {
+  FontSize 11
+  FontColor #64748B
+}
+package {
+  RoundCorner 8
+  LineThickness 1.4
+  FontStyle bold
+  FontSize 12
+  Padding 10
+  Margin 12
+}
+class {
+  BackgroundColor #FFFFFF
+  LineColor #334155
+  LineThickness 1.1
+  RoundCorner 6
+  FontSize 10
+  Shadowing 0
+}
+interface {
+  BackgroundColor #F8FAFC
+  LineColor #475569
+  LineThickness 1.1
+  RoundCorner 6
+  FontSize 10
+  Shadowing 0
+}
+enum {
+  BackgroundColor #FFFBEB
+  LineColor #B45309
+  LineThickness 1.0
+  RoundCorner 6
+  FontSize 10
+  Shadowing 0
+}
+note {
+  BackgroundColor #FFFDF0
+  LineColor #CBD5E1
+  FontSize 10
+  Shadowing 0
+}
+legend {
+  BackgroundColor #FFFFFF
+  LineColor #64748B
+  FontSize 10
+  Padding 8
+}
+arrow {
+  LineColor #334155
+  FontSize 9
+}
+.planned {
+  BackgroundColor #F8FAFC
+  LineColor #94A3B8
+  LineStyle 6-4
+  FontColor #475569
+}
+</style>
+
+' =============================================================================
+' 0. SHARED KERNEL, PLATFORM & API COMPOSITION
+' =============================================================================
+package "0. Shared Kernel, Platform & API Pipeline (shared / platform / apps/api)" as pkg_shared #F8FAFC {
+
+  abstract class Audited <<abstract>> {
+    +createdAt : Date
+    +updatedAt : Date
+    +createdBy : UUID?
+    +updatedBy : UUID?
+    +version : int
+  }
+
+  class "Result<T, E>" as ResultType <<value object>> {
+    +ok : boolean
+    +value : T?
+    +error : E?
+    +ok(value: T) : Result<T, never>
+    +err(error: E) : Result<never, E>
+  }
+
+  class "DomainEvent<P>" as DomainEvent <<event>> {
+    +id : UUID
+    +name : string
+    +occurredAt : Date
+    +payload : P
+  }
+
+  class RequestContext <<context>> {
+    +correlationId : string
+    +actorId : UUID?
+    +runInContext(ctx, fn) : T
+    +currentActor() : UUID?
+    +currentCorrelationId() : string?
+    +asActor(actorId, fn) : T
+  }
+
+  interface UnitOfWork <<port>> {
+    +execute(work: (tx) => Promise<T>) : Promise<T>
+  }
+  class PgUnitOfWork <<adapter>>
+  class InMemoryUnitOfWork <<adapter>>
+
+  interface OutboxDispatcher <<port>> {
+    +dispatch(handler, options) : Promise<DispatchResult>
+  }
+  class PgOutbox <<adapter>>
+  class InMemoryOutbox <<adapter>>
+  class OutboxEntry <<entity>> {
+    +id : UUID
+    +name : string
+    +payload : jsonb
+    +occurredAt : Date
+    +publishedAt : Date?
+    +attempts : int
+    +nextAttemptAt : Date
+    +lastError : string?
+  }
+  class OutboxDeadLetter <<entity>> {
+    +id : UUID
+    +name : string
+    +payload : jsonb
+    +attempts : int
+    +lastError : string
+    +failedAt : Date
+  }
+  class OutboxRelay <<worker>> {
+    -pollIntervalMs : int = 1000
+    -batchSize : int = 50
+    -maxAttempts : int = 8
+    +start() : void
+    +stop() : Promise<void>
+    +flushOnce() : Promise<int>
+  }
+  class InMemoryEventBus <<bus>> {
+    +subscribe(eventName, handler) : void
+    +publish(events: DomainEvent[]) : Promise<void>
+  }
+
+  interface IdempotencyStore <<port>> {
+    +begin(key, userId, requestHash, ttlMs) : Promise<BeginResult>
+    +complete(key, userId, status, body, tx?) : Promise<void>
+    +release(key, userId) : Promise<void>
+    +purgeExpired() : Promise<int>
+  }
+  class IdempotencyKey <<entity>> {
+    +key : string
+    +userId : string
+    +requestHash : string (SHA-256)
+    +responseStatus : int?
+    +responseBody : jsonb?
+    +createdAt : Date
+    +expiresAt : Date
+  }
+  class PgIdempotencyStore <<adapter>>
+  class InMemoryIdempotencyStore <<adapter>>
+
+  interface AuditTrail <<port>> {
+    +record(entry: AuditEntryInput) : Promise<void>
+    +list(filter: AuditFilter) : Promise<AuditPage>
+  }
+  class AuditEntry <<immutable>> {
+    +id : bigint
+    +occurredAt : Date
+    +actorId : UUID?
+    +action : string
+    +entity : string
+    +entityId : string?
+    +before : jsonb?
+    +after : jsonb?
+    +details : jsonb?
+    +correlationId : string?
+  }
+  class PgAuditTrail <<adapter>>
+  class InMemoryAuditTrail <<adapter>>
+
+  class DailyJob <<worker>> {
+    +name : string
+    -hourUtc : int
+    +start() : void
+    +stop() : Promise<void>
+    +runNow() : Promise<void>
+  }
+
+  class AccessRule <<value object>> {
+    +method : HttpMethod
+    +path : string
+    +access : public / signed-in / PermissionScope
+  }
+
+  class SecurityGate <<middleware>> {
+    +protect(rules, authenticate) : RequestHandler
+    +findRule(rules, method, path) : Match?
+    +principalOf(req) : Principal?
+  }
+
+  class AuditMutationsMiddleware <<middleware>> {
+    +auditMutations(trail: AuditTrail) : RequestHandler
+  }
+
+  class GracefulShutdown <<lifecycle>> {
+    +createShutdown(server, steps, timeoutMs) : Fn
+  }
+
+  UnitOfWork <|.. PgUnitOfWork
+  UnitOfWork <|.. InMemoryUnitOfWork
+  OutboxDispatcher <|.. PgOutbox
+  OutboxDispatcher <|.. InMemoryOutbox
+  IdempotencyStore <|.. PgIdempotencyStore
+  IdempotencyStore <|.. InMemoryIdempotencyStore
+  AuditTrail <|.. PgAuditTrail
+  AuditTrail <|.. InMemoryAuditTrail
+  OutboxRelay --> OutboxDispatcher
+  OutboxRelay --> InMemoryEventBus
+  PgOutbox ..> OutboxEntry : polls (SKIP LOCKED)
+  OutboxEntry ..> OutboxDeadLetter : dead-letters after 8 fails
+  PgIdempotencyStore ..> IdempotencyKey
+  PgAuditTrail ..> AuditEntry
+  SecurityGate *-- "1..*" AccessRule
+  AuditMutationsMiddleware --> AuditTrail
+  AuditMutationsMiddleware ..> RequestContext
+}
+
+' =============================================================================
+' 1. IDENTITY, ACCESS & AUDITING (identity)
+' =============================================================================
+package "1. Identity, Access & Auditing (identity)" as pkg_identity #EEF2FF {
+
+  enum UserStatus <<enum>> {
+    ACTIVE
+    DISABLED
+  }
+
+  enum SystemRoleCode <<enum>> {
+    ADMIN
+    WAREHOUSE_MANAGER
+    INVENTORY_CONTROLLER
+    RECEIVER
+    PUTAWAY_OPERATOR
+    PICKER
+    PACKER
+  }
+
+  class UserAccount <<entity, audited>> {
+    +id : UUID
+    +username : string {unique, immutable}
+    +email : string?
+    +displayName : string
+    +status : UserStatus
+    +locale : string
+  }
+
+  class Credential <<entity>> {
+    +userId : UUID
+    +passwordHash : string
+    +algorithm : string
+    +changedAt : Date
+  }
+
+  class Role <<entity>> {
+    +code : string {unique}
+    +name : string
+    +description : string
+    +isSystem : boolean
+    +allWarehouses : boolean
+  }
+
+  class Permission <<entity>> {
+    +code : string {unique}
+    +resource : string
+    +action : string
+  }
+
+  class Session <<entity>> {
+    +id : UUID
+    +userId : UUID
+    +tokenHash : string (SHA-256)
+    +issuedAt : Date
+    +expiresAt : Date
+    +revokedAt : Date?
+  }
+
+  class LoginAttempt <<entity>> {
+    +id : bigint
+    +username : string
+    +ip : string?
+    +success : boolean
+    +at : Date
+  }
+
+  class UserAccess <<value object>> {
+    +permissions : string[]
+    +allWarehouses : boolean
+    +warehouseIds : UUID[]
+    +can(permission, warehouseId?) : boolean
+  }
+
+  class Principal <<value object>> {
+    +userId : UUID
+    +username : string
+    +sessionId : UUID
+    +expiresAt : Date
+    +access : UserAccess
+  }
+
+  class AuthService <<service>> {
+    +login(input) : Promise<Result<LoginResult>>
+    +authenticate(token) : Promise<Principal?>
+    +logout(sessionId) : Promise<void>
+    +revokeSessions(userId) : Promise<Result<null>>
+    +changePassword(userId, cur, next) : Promise<Result<null>>
+  }
+
+  class UserService <<service>> {
+    +create(input) : Promise<Result<UserAccount>>
+    +get(id) : Promise<Result<UserAccount>>
+    +list(filter) : Promise<UserPage>
+    +update(id, input) : Promise<Result<UserAccount>>
+    +setPassword(id, password) : Promise<Result<null>>
+  }
+
+  class AccessService <<service>> {
+    +listRoles() : Promise<Role[]>
+    +listPermissions() : Promise<Permission[]>
+    +assignRole(userId, roleCode) : Promise<Result<null>>
+    +removeRole(userId, roleCode) : Promise<Result<null>>
+    +grantWarehouse(userId, whId) : Promise<Result<null>>
+    +revokeWarehouse(userId, whId) : Promise<Result<null>>
+    +accessFor(userId) : Promise<UserAccess>
+  }
+
+  interface IdentityRepository <<port>>
+  interface SessionRepository <<port>>
+  interface PasswordHasher <<port>> {
+    +algorithm : string
+    +hash(plain) : Promise<string>
+    +verify(plain, stored) : Promise<boolean>
+    +needsRehash(stored) : boolean
+  }
+  interface WarehouseDirectory <<port>> {
+    +exists(warehouseId) : Promise<boolean>
+  }
+  class ScryptPasswordHasher <<adapter>>
+
+  UserAccount "1" *-- "1" Credential
+  UserAccount "1" *-- "0..*" Session
+  UserAccount "0..*" -- "0..*" Role : user_role
+  Role "0..*" -- "1..*" Permission : role_permission
+  UserAccount ..> LoginAttempt : lockout audit
+  Principal *-- "1" UserAccess
+  AuthService --> IdentityRepository
+  AuthService --> SessionRepository
+  AuthService --> PasswordHasher
+  AuthService ..> Principal : issues
+  UserService --> IdentityRepository
+  UserService --> SessionRepository
+  UserService --> PasswordHasher
+  AccessService --> IdentityRepository
+  AccessService --> WarehouseDirectory
+  PasswordHasher <|.. ScryptPasswordHasher
+}
+
+' =============================================================================
+' 2. WAREHOUSE & LOCATION MANAGEMENT (locations)
+' =============================================================================
+package "2. Warehouse & Location Management (locations)" as pkg_locations #ECFDF5 {
+
+  enum WarehouseStatus <<enum>> {
+    ACTIVE
+    INACTIVE
+  }
+
+  enum ZoneType <<enum>> {
+    RECEIVING
+    STORAGE
+    PICKING
+    PACKING
+    SHIPPING
+    QUARANTINE
+  }
+
+  enum LocationStatus <<enum>> {
+    AVAILABLE
+    BLOCKED
+  }
+
+  class Warehouse <<entity, audited>> {
+    +id : UUID
+    +code : string {unique, immutable}
+    +name : string
+    +address : string?
+    +timezone : string (IANA)
+    +status : WarehouseStatus
+  }
+
+  class Zone <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +code : string {unique/wh}
+    +type : ZoneType
+    +isActive : boolean
+  }
+
+  class Location <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +zoneId : UUID?
+    +code : string {unique/wh, immutable}
+    +aisle : string?
+    +bay : string?
+    +level : string?
+    +position : string?
+    +status : LocationStatus
+    +isActive : boolean
+  }
+
+  class LocationType <<entity, audited>> {
+    +id : UUID
+    +code : string {BIN / PALLET / FLOOR / STAGING}
+    +name : string
+    +isPickable : boolean
+    +isStorable : boolean
+    +isStaging : boolean
+  }
+
+  class StorageClass <<entity, audited>> {
+    +id : UUID
+    +code : string {AMBIENT / COLD / FROZEN / HAZMAT}
+    +name : string
+  }
+
+  class LocationCapacity <<value object>> {
+    +maxUnits : int?
+    +maxWeight : decimal?
+    +maxVolume : decimal?
+    +maxLpns : int?
+  }
+
+  class WarehouseService <<service>> {
+    +create(input) : Promise<Result<Warehouse>>
+    +get(id) : Promise<Result<Warehouse>>
+    +list() : Promise<Warehouse[]>
+    +update(id, input) : Promise<Result<Warehouse>>
+  }
+
+  class ZoneService <<service>> {
+    +create(whId, input) : Promise<Result<Zone>>
+    +list(whId) : Promise<Result<Zone[]>>
+    +update(whId, zoneId, input) : Promise<Result<Zone>>
+  }
+
+  class LocationService <<service>> {
+    +create(whId, input) : Promise<Result<Location>>
+    +get(whId, code) : Promise<Result<Location>>
+    +list(whId, filter) : Promise<Result<LocationPage>>
+    +update(whId, code, input) : Promise<Result<Location>>
+  }
+
+  class ReferenceDataService <<service>> {
+    +listLocationTypes() : Promise<LocationType[]>
+    +createLocationType(input) : Promise<Result<LocationType>>
+    +listStorageClasses() : Promise<StorageClass[]>
+    +createStorageClass(input) : Promise<Result<StorageClass>>
+  }
+
+  class LocationsQueries <<facade>> {
+    +getWarehouse(warehouseId) : Promise<WarehouseView?>
+    +getLocation(warehouseId, code) : Promise<LocationView?>
+    +exists(warehouseId, code) : Promise<boolean>
+  }
+
+  interface LocationsRepository <<port>>
+
+  Warehouse "1" *-- "0..*" Zone
+  Warehouse "1" *-- "0..*" Location
+  Zone "0..1" o-- "0..*" Location : contains
+  Location "*" --> "1" LocationType : of type
+  Location "1" *-- "0..1" LocationCapacity
+  Location "0..*" -- "0..*" StorageClass : location_storage_class
+  WarehouseService --> LocationsRepository
+  ZoneService --> LocationsRepository
+  LocationService --> LocationsRepository
+  ReferenceDataService --> LocationsRepository
+  LocationsQueries --> LocationsRepository
+}
+
+' =============================================================================
+' 3. PRODUCT CATALOG & TRADING PARTNERS (catalog)
+' =============================================================================
+package "3. Product Catalog & Trading Partners (catalog)" as pkg_catalog #FEF9E7 {
+
+  enum ItemStatus <<enum>> {
+    ACTIVE
+    INACTIVE
+  }
+
+  enum BarcodeType <<enum>> {
+    EAN13
+    EAN8
+    UPC_A
+    ITF14
+    CODE128
+    OTHER
+  }
+
+  enum AddressType <<enum>> {
+    SHIP
+    BILL
+  }
+
+  class Uom <<entity, audited>> {
+    +id : UUID
+    +code : string {EA / CS / PL}
+    +name : string
+  }
+
+  class ItemCategory <<entity, audited>> {
+    +id : UUID
+    +parentId : UUID?
+    +code : string {unique}
+    +name : string
+  }
+
+  class Item <<entity, audited>> {
+    +id : UUID
+    +sku : string {unique, immutable}
+    +description : string
+    +categoryId : UUID?
+    +baseUom : UomRef {immutable}
+    +status : ItemStatus
+    +isLotTracked : boolean
+    +isSerialTracked : boolean
+    +hasExpiry : boolean
+    +shelfLifeDays : int?
+  }
+
+  class ItemUom <<entity, audited>> {
+    +id : UUID
+    +itemId : UUID
+    +uom : UomRef
+    +qtyInBase : int
+    +length : decimal?
+    +width : decimal?
+    +height : decimal?
+    +weight : decimal?
+  }
+
+  class ItemBarcode <<immutable>> {
+    +id : UUID
+    +itemId : UUID
+    +itemUomId : UUID
+    +barcode : string {unique}
+    +type : BarcodeType
+    +createdAt : Date
+    +createdBy : UUID?
+  }
+
+  class Supplier <<entity, audited>> {
+    +id : UUID
+    +code : string {unique, immutable}
+    +name : string
+    +status : ACTIVE / INACTIVE
+    +leadTimeDays : int?
+  }
+
+  class ItemSupplier <<entity, audited>> {
+    +id : UUID
+    +itemId : UUID
+    +supplierId : UUID
+    +supplierSku : string?
+    +isPrimary : boolean
+  }
+
+  class Customer <<entity, audited>> {
+    +id : UUID
+    +code : string {unique, immutable}
+    +name : string
+    +status : ACTIVE / INACTIVE
+    +defaultCarrierService : string?
+  }
+
+  class CustomerAddress <<entity, audited>> {
+    +id : UUID
+    +customerId : UUID
+    +type : AddressType {immutable}
+    +lines : string[1..4]
+    +city : string
+    +region : string?
+    +postal : string?
+    +country : string (ISO-2)
+    +isDefault : boolean
+  }
+
+  class ItemService <<service>> {
+    +create(input) : Promise<Result<ItemDetail>>
+    +get(sku) : Promise<Result<ItemDetail>>
+    +list(input) : Promise<ItemPage>
+    +update(sku, input) : Promise<Result<ItemDetail>>
+    +addUnit(sku, input) : Promise<Result<ItemUom>>
+  }
+
+  class BarcodeService <<service>> {
+    +add(sku, input) : Promise<Result<BarcodeView>>
+    +list(sku) : Promise<Result<BarcodeView[]>>
+    +remove(sku, barcode) : Promise<Result<void>>
+    +resolve(barcode) : Promise<Result<ScannedBarcode>>
+  }
+
+  class CategoryService <<service>> {
+    +create(input) : Promise<Result<CategoryView>>
+    +list() : Promise<CategoryView[]>
+    +rename(code, name, ver) : Promise<Result<CategoryView>>
+  }
+
+  class UomService <<service>> {
+    +list() : Promise<Uom[]>
+    +create(input) : Promise<Result<Uom>>
+  }
+
+  class SupplierService <<service>> {
+    +create(input) : Promise<Result<Supplier>>
+    +update(code, input) : Promise<Result<Supplier>>
+    +link(sku, supplierCode, opts) : Promise<Result<ItemSupplierLink>>
+    +unlink(sku, supplierCode) : Promise<Result<null>>
+  }
+
+  class CustomerService <<service>> {
+    +create(input) : Promise<Result<Customer>>
+    +update(code, input) : Promise<Result<Customer>>
+    +addAddress(code, input) : Promise<Result<CustomerAddress>>
+    +removeAddress(code, addrId) : Promise<Result<null>>
+  }
+
+  class CatalogQueries <<facade>> {
+    +getItem(sku) : Promise<CatalogItemView?>
+    +getItemUnits(sku) : Promise<CatalogItemUnitView[]?>
+    +getSupplier(code) : Promise<CatalogSupplierView?>
+    +getCustomer(code) : Promise<CatalogCustomerView?>
+    +resolveBarcode(barcode) : Promise<ScannedBarcodeView?>
+  }
+
+  interface CatalogRepository <<port>>
+
+  ItemCategory "0..1" o-- "0..*" ItemCategory : parent
+  ItemCategory "0..1" o-- "0..*" Item
+  Item "*" --> "1" Uom : baseUom
+  Item "1" *-- "1..*" ItemUom : pack conversions
+  ItemUom "*" --> "1" Uom
+  ItemUom "1" *-- "0..*" ItemBarcode : identifies
+  Item "1" *-- "0..*" ItemSupplier
+  Supplier "1" -- "0..*" ItemSupplier
+  Customer "1" *-- "0..*" CustomerAddress
+  ItemService --> CatalogRepository
+  BarcodeService --> CatalogRepository
+  CategoryService --> CatalogRepository
+  UomService --> CatalogRepository
+  SupplierService --> CatalogRepository
+  CustomerService --> CatalogRepository
+  CatalogQueries --> CatalogRepository
+}
+
+' =============================================================================
+' 4. INBOUND LOGISTICS (inbound)
+' =============================================================================
+package "4. Inbound Logistics (inbound)" as pkg_inbound #E0F2FE {
+
+  enum InboundOrderType <<enum>> {
+    PO
+    TRANSFER
+    RETURN
+  }
+
+  enum InboundOrderStatus <<enum>> {
+    EXPECTED
+    ARRIVING
+    RECEIVING
+    RECEIVED
+    PUTAWAY_COMPLETE
+    CANCELLED
+  }
+
+  enum AsnStatus <<enum>> {
+    ANNOUNCED
+    ARRIVED
+    RECEIVED
+    CANCELLED
+  }
+
+  class InboundOrder <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +number : string {IB-00000001+}
+    +type : InboundOrderType
+    +supplierCode : string?
+    +status : InboundOrderStatus
+    +expectedDate : date?
+    +externalRef : string?
+    +canTransition(to) : boolean
+    +linesEditable() : boolean
+    +headerEditable() : boolean
+  }
+
+  class InboundOrderLine <<entity>> {
+    +id : UUID
+    +orderId : UUID
+    +lineNo : int
+    +sku : string {immutable}
+    +uom : string
+    +expectedQty : int
+    +expectedBaseQty : int
+    +status : OPEN / PARTIALLY_RECEIVED / RECEIVED / CANCELLED
+  }
+
+  class Asn <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +orderId : UUID
+    +number : string {AS-00000001+}
+    +carrier : string?
+    +tracking : string?
+    +eta : Date?
+    +status : AsnStatus
+    +canAsnTransition(to) : boolean
+  }
+
+  class AsnLine <<immutable>> {
+    +id : UUID
+    +asnId : UUID
+    +lineNo : int
+    +orderLineId : UUID
+    +sku : string
+    +uom : string
+    +qty : int
+    +qtyBase : int
+    +lotCode : string?
+    +expiryDate : date?
+  }
+
+  class "OrderService" as InboundOrderService <<service>> {
+    +create(whId, input) : Promise<Result<InboundOrderWithLines>>
+    +get(whId, number) : Promise<Result<InboundOrderWithLines>>
+    +list(filter) : Promise<OrderPage>
+    +update(whId, number, input) : Promise<Result<InboundOrderWithLines>>
+    +cancel(whId, number, ver) : Promise<Result<InboundOrderWithLines>>
+    +addLine / updateLine / removeLine(...)
+  }
+
+  class AsnService <<service>> {
+    +create(whId, orderNo, input) : Promise<Result<AsnWithLines>>
+    +get(whId, number) : Promise<Result<AsnWithLines>>
+    +list(filter) : Promise<AsnPage>
+    +update(whId, number, input) : Promise<Result<AsnWithLines>>
+    +cancel(whId, number, ver) : Promise<Result<AsnWithLines>>
+  }
+
+  interface InboundRepository <<port>>
+  interface "MasterData" as InboundMasterData <<port>> {
+    +warehouse(whId) : Promise<{isActive}?>
+    +supplier(code) : Promise<{isActive}?>
+    +item(sku) : Promise<{isActive, baseUom, units}?>
+  }
+  class MasterDataDirectory <<adapter>>
+
+  InboundOrder "1" *-- "1..*" InboundOrderLine
+  InboundOrder "1" o-- "0..*" Asn : announces
+  Asn "1" *-- "1..*" AsnLine
+  AsnLine "*" --> "1" InboundOrderLine : fulfills
+  InboundOrderService --> InboundRepository
+  InboundOrderService --> InboundMasterData
+  AsnService --> InboundRepository
+  InboundMasterData <|.. MasterDataDirectory
+}
+
+' =============================================================================
+' 5. INVENTORY LEDGER, CYCLE COUNTS & REPLENISHMENT (inventory)
+' =============================================================================
+package "5. Inventory Ledger, Cycle Counts & Replenishment (inventory)" as pkg_inventory #ECFDF5 {
+
+  enum MovementType <<enum>> {
+    RECEIPT
+    ISSUE
+    ADJUSTMENT
+    TRANSFER_IN
+    TRANSFER_OUT
+  }
+
+  enum ReservationStatus <<enum>> {
+    ACTIVE
+    RELEASED
+    CONSUMED
+  }
+
+  enum CycleCountStatus <<enum>> {
+    COUNTING
+    PENDING_APPROVAL
+    COMPLETED
+    APPROVED
+    REJECTED
+    STALE
+  }
+
+  enum ReplenishmentTaskStatus <<enum>> {
+    OPEN
+    COMPLETED
+    CANCELLED
+  }
+
+  class StockMovement <<immutable>> {
+    +id : UUID
+    +warehouseId : UUID
+    +sku : string
+    +locationId : string
+    +quantityDelta : int {non-zero}
+    +type : MovementType
+    +reason : string?
+    +referenceId : string?
+    +occurredAt : Date
+    +createdBy : UUID?
+    +createMovement(input) : StockMovement
+  }
+
+  class StockLevel <<projection>> {
+    +warehouseId : UUID {PK}
+    +sku : string {PK}
+    +locationId : string {PK}
+    +quantity : int {>= 0}
+    +version : int
+  }
+
+  class StockReservation <<entity>> {
+    +id : UUID
+    +reservationKey : string {unique}
+    +status : ReservationStatus
+    +warehouseId : UUID
+    +sku : string
+    +locationId : string
+    +quantity : int
+    +consumedQuantity : int
+    +referenceType : string
+    +referenceId : string
+    +expiresAt : Date?
+    +reservationIsActive(at?) : boolean
+  }
+
+  class CycleCount <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +locationId : string
+    +status : CycleCountStatus
+    +submittedAt : Date?
+    +submittedBy : UUID?
+    +approvedAt : Date?
+    +approvedBy : UUID? {!= submittedBy}
+    +rejectedAt : Date?
+    +rejectionReason : string?
+    +staleAt : Date?
+    +canTransitionCycleCount(to) : boolean
+  }
+
+  class CycleCountLine <<entity>> {
+    +sku : string
+    +expectedQuantity : int
+    +snapshotVersion : int
+    +countedQuantity : int?
+    +variance : int?
+  }
+
+  class ReplenishmentRule <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +sku : string
+    +destinationLocationId : string
+    +minimumQuantity : int
+    +maximumQuantity : int
+    +isActive : boolean
+  }
+
+  class ReplenishmentTask <<entity, audited>> {
+    +id : UUID
+    +ruleId : UUID
+    +warehouseId : UUID
+    +sku : string
+    +sourceLocationId : string
+    +destinationLocationId : string
+    +quantity : int
+    +reservationId : UUID
+    +status : ReplenishmentTaskStatus
+    +canTransitionReplenishmentTask(to) : boolean
+  }
+
+  class StockAdjustedEvent <<event>> {
+    +name : "inventory.StockAdjusted"
+    +payload : StockMovement
+  }
+  class StockTransferredEvent <<event>> {
+    +name : "inventory.StockTransferred"
+    +payload : {warehouseId, sku, from, to, quantity, transferId}
+  }
+
+  class AdjustStock <<service>> {
+    +execute(input) : Promise<Result<StockMovement>>
+  }
+  class TransferStock <<service>> {
+    +execute(input) : Promise<Result<{transferId}>>
+  }
+  class CycleCountService <<service>> {
+    +list(whId) : Promise<CycleCountView[]>
+    +get(whId, countId) : Promise<CycleCountView>
+    +start(input) : Promise<CycleCountView>
+    +submit(input) : Promise<CycleCountView>
+    +approve(input) : Promise<CycleCountView>
+    +reject(input) : Promise<CycleCountView>
+  }
+  class ReplenishmentService <<service>> {
+    +listRules / createRule / updateRule(...)
+    +evaluate(whId, by) : Promise<ReplenishmentTask[]>
+    +completeTask(whId, taskId, ver, by) : Promise<ReplenishmentTask>
+    +cancelTask(whId, taskId, ver, by) : Promise<ReplenishmentTask>
+  }
+  class CheckLedgerIntegrity <<service>> {
+    +execute() : Promise<LedgerIntegrityReport>
+  }
+
+  interface StockLedger <<port>> {
+    +append(movements, events?) : Promise<void>
+    +balance(whId, sku, loc) : Promise<int>
+    +available(whId, sku, loc) : Promise<int>
+    +availabilityForSku(whId, sku) : Promise<StockAvailability[]>
+    +reserve / releaseReservation(...)
+    +retainReservationForPick / settleReservation(...)
+    +captureCountSnapshots / applyCountVariances(...)
+    +reserveForReplenishment / completeReplenishmentTransfer(...)
+  }
+  interface CycleCountRepository <<port>>
+  interface ReplenishmentRepository <<port>>
+  interface LedgerAuditor <<port>> {
+    +findDiscrepancies(limit) : Promise<LedgerDiscrepancy[]>
+  }
+  interface StockReferences <<port>> {
+    +problem(whId, sku, loc, dir: IN / OUT) : Promise<string?>
+  }
+  interface ReplenishmentReferences <<port>>
+
+  class PgStockLedger <<adapter>>
+  class InMemoryLedger <<adapter>>
+  class PgLedgerAuditor <<adapter>>
+  class MasterDataReferences <<adapter>>
+
+  StockLevel "1" o-- "0..*" StockMovement : derived from
+  StockLevel "1" o-- "0..*" StockReservation : reserves ATP
+  CycleCount "1" *-- "1..*" CycleCountLine
+  ReplenishmentRule "1" o-- "0..*" ReplenishmentTask : generates
+  ReplenishmentTask "1" --> "1" StockReservation : locks source stock
+  AdjustStock --> StockLedger
+  AdjustStock --> StockReferences
+  AdjustStock ..> StockAdjustedEvent : emits
+  TransferStock --> StockLedger
+  TransferStock --> StockReferences
+  TransferStock ..> StockTransferredEvent : emits
+  CycleCountService --> CycleCountRepository
+  CycleCountService --> StockLedger
+  CycleCountService --> StockReferences
+  ReplenishmentService --> ReplenishmentRepository
+  ReplenishmentService --> StockLedger
+  ReplenishmentService --> ReplenishmentReferences
+  CheckLedgerIntegrity --> LedgerAuditor
+  StockLedger <|.. PgStockLedger
+  StockLedger <|.. InMemoryLedger
+  LedgerAuditor <|.. PgLedgerAuditor
+  StockReferences <|.. MasterDataReferences
+}
+
+' =============================================================================
+' 6. OUTBOUND FULFILLMENT (outbound)
+' =============================================================================
+package "6. Outbound Fulfillment (outbound)" as pkg_outbound #FFF1F2 {
+
+  enum OutboundOrderStatus <<enum>> {
+    OPEN
+    ON_HOLD
+    ALLOCATED
+    BACKORDERED
+    PICKING
+    PICKED
+    PACKED
+    SHIPPED
+    CANCELLED
+  }
+
+  class OrderAddress <<value object>> {
+    +lines : string[]
+    +city : string
+    +region : string?
+    +postal : string?
+    +country : string
+  }
+
+  class OutboundOrder <<entity, audited>> {
+    +id : UUID
+    +warehouseId : UUID
+    +number : string {OB-00000001+}
+    +customerCode : string
+    +externalRef : string?
+    +status : OutboundOrderStatus
+    +statusBeforeHold : OutboundOrderStatus?
+    +shipTo : OrderAddress
+    +billTo : OrderAddress?
+    +requiredShipDate : date?
+  }
+
+  class OutboundOrderLine <<entity>> {
+    +id : UUID
+    +orderId : UUID
+    +lineNo : int
+    +sku : string
+    +uom : string
+    +orderedQty : int
+    +orderedBaseQty : int
+    +pickedBaseQty : int
+  }
+
+  class OrderStatusChange <<immutable>> {
+    +id : UUID
+    +orderId : UUID
+    +fromStatus : OutboundOrderStatus?
+    +toStatus : OutboundOrderStatus
+    +reason : string?
+    +changedAt : Date
+    +changedBy : UUID?
+  }
+
+  class OrderHold <<entity>> {
+    +id : UUID
+    +orderId : UUID
+    +reason : string
+    +createdAt : Date
+    +createdBy : UUID?
+    +releasedAt : Date?
+    +releasedBy : UUID?
+  }
+
+  class PickWave <<entity>> {
+    +id : UUID
+    +number : string {WV-00000001+}
+    +warehouseId : UUID
+    +status : RELEASED / COMPLETED
+    +createdAt : Date
+    +createdBy : UUID?
+  }
+
+  class PickTask <<entity>> {
+    +id : UUID
+    +waveId : UUID
+    +orderId : UUID
+    +orderLineId : UUID
+    +reservationId : UUID
+    +sku : string
+    +locationId : string
+    +quantity : int
+    +pickedQuantity : int
+    +status : OPEN / COMPLETE
+    +version : int
+    +issuePosted : boolean
+  }
+
+  class OutboundPackingSession <<entity, audited>> {
+    +id : UUID
+    +orderId : UUID
+    +status : OPEN / CLOSED
+    +closedAt : Date?
+    +closedBy : UUID?
+  }
+
+  class OutboundCartonType <<entity, audited>> {
+    +code : string {unique}
+    +name : string
+    +isActive : boolean
+  }
+
+  class OutboundPackCarton <<entity>> {
+    +id : UUID
+    +sessionId : UUID
+    +cartonTypeCode : string
+    +cartonTypeName : string
+    +createdAt : Date
+    +createdBy : UUID?
+  }
+
+  class OutboundPackCartonLine <<value object>> {
+    +orderLineId : UUID
+    +lineNo : int
+    +sku : string
+    +baseQuantity : int
+  }
+
+  class OutboundShipment <<immutable>> {
+    +id : UUID
+    +orderId : UUID
+    +carrier : string
+    +tracking : string?
+    +shippedAt : Date
+    +shippedBy : UUID?
+  }
+
+  class "OrderService" as OutboundOrderService <<service>> {
+    +create(whId, input) : Promise<Result<OutboundOrderDetails>>
+    +get / list(...)
+    +hold / releaseHold / cancel(...)
+    +allocate(whId, number, ver) : Promise<Result<OutboundOrderDetails>>
+    +ship(whId, number, input) : Promise<Result<OutboundOrderDetails>>
+  }
+
+  class PickWaveService <<service>> {
+    +create(whId, orderNumbers) : Promise<Result<PickWaveDetails>>
+    +get / list(...)
+    +confirmTask(whId, waveNo, taskId, input) : Promise<Result<PickWaveDetails>>
+  }
+
+  class PackingService <<service>> {
+    +listCartonTypes / createCartonType / updateCartonType(...)
+    +start(whId, orderNo, ver) : Promise<Result<OutboundOrderDetails>>
+    +addCarton / removeCarton(...)
+    +close(whId, orderNo, sessionId, ver) : Promise<Result<OutboundOrderDetails>>
+  }
+
+  interface OutboundRepository <<port>>
+  interface OutboundMasterData <<port>>
+  interface OutboundStock <<port>> {
+    +availabilityForSku / activeReservationsForOrderLine(...)
+    +reserve / release(...)
+    +retainReservationForPick(input, tx) : Promise<boolean>
+    +settleReservation(input, tx) : Promise<boolean>
+  }
+
+  OutboundOrder *-- "1..2" OrderAddress : shipTo / billTo
+  OutboundOrder "1" *-- "1..*" OutboundOrderLine
+  OutboundOrder "1" *-- "1..*" OrderStatusChange : history
+  OutboundOrder "1" *-- "0..*" OrderHold
+  OutboundOrder "1" *-- "0..1" OutboundPackingSession
+  OutboundOrder "1" *-- "0..1" OutboundShipment
+  PickWave "0..*" o-- "1..*" OutboundOrder : pick_wave_order
+  PickWave "1" *-- "1..*" PickTask
+  PickTask "*" --> "1" OutboundOrderLine : picks
+  OutboundPackingSession "1" *-- "0..*" OutboundPackCarton
+  OutboundPackCarton "*" --> "1" OutboundCartonType : uses
+  OutboundPackCarton "1" *-- "1..*" OutboundPackCartonLine
+  OutboundPackCartonLine "*" --> "1" OutboundOrderLine : packs
+  OutboundOrderService --> OutboundRepository
+  OutboundOrderService --> OutboundMasterData
+  OutboundOrderService --> OutboundStock
+  PickWaveService --> OutboundRepository
+  PickWaveService --> OutboundOrderService
+  PickWaveService --> OutboundStock
+  PackingService --> OutboundRepository
+  PackingService --> OutboundStock
+}
+
+' =============================================================================
+' 7. WEB CLIENT MODEL & PLANNED EXTENSIONS (web-admin / shipping / integrations)
+' =============================================================================
+package "7. Web Client API & Planned Scaffolds (web-admin / shipping / integrations)" as pkg_ext #F1F5F9 {
+
+  class ApiClient <<client>> {
+    -API_BASE : string = "/api"
+    +configureApiAuth(getToken, onUnauthorized) : void
+    +apiRequest(path, options) : Promise<T>
+    -generateIdempotencyKey() : UUID
+  }
+
+  class ApiError <<error>> {
+    +status : int
+    +fieldErrors : Map<string, string[]>
+    +formErrors : string[]
+    +retryAfterSeconds : int?
+    +isConflict : boolean
+    +isUnauthorized : boolean
+  }
+
+  interface ShippingFacade <<planned>> {
+    +MODULE_NAME : "shipping"
+  }
+  interface CarrierIntegrationPort <<planned>>
+  interface ErpIntegrationPort <<planned>>
+  interface EdiIntegrationPort <<planned>>
+
+  ApiClient ..> ApiError : throws
+  ShippingFacade ..> CarrierIntegrationPort
+}
+
+' =============================================================================
+' CROSS-MODULE & SHARED KERNEL RELATIONSHIPS (PUBLIC FACADES & SOFT REFS ONLY)
+' =============================================================================
+UserAccount --|> Audited : <<inherits>>
+StockAdjustedEvent --|> DomainEvent
+StockTransferredEvent --|> DomainEvent
+
+SecurityGate ..> AuthService : authenticate(token)
+SecurityGate ..> UserAccess : can(perm, whId)
+DailyJob ..> CheckLedgerIntegrity : execute() @ 02:00 UTC
+
+WarehouseDirectory ..> LocationsQueries : <<facade>> getWarehouse()
+MasterDataDirectory ..> LocationsQueries : <<facade>> getWarehouse()
+MasterDataDirectory ..> CatalogQueries : <<facade>> getSupplier(), getItem(), getItemUnits()
+MasterDataReferences ..> LocationsQueries : <<facade>> getWarehouse(), getLocation()
+MasterDataReferences ..> CatalogQueries : <<facade>> getItem()
+ReplenishmentReferences ..> LocationsQueries : <<facade>> getLocation()
+ReplenishmentReferences ..> CatalogQueries : <<facade>> getItem()
+OutboundMasterData ..> LocationsQueries : <<facade>> getWarehouse()
+OutboundMasterData ..> CatalogQueries : <<facade>> getCustomer(), getItem(), getItemUnits()
+OutboundStock ..> StockLedger : <<facade>> reserve / retain / settle
+
+CycleCountService --> UnitOfWork
+ReplenishmentService --> UnitOfWork
+PickWaveService --> UnitOfWork
+PackingService --> UnitOfWork
+PickWaveService ..> IdempotencyStore : atomic completion
+
+' Soft cross-schema references (no SQL FKs across schemas per ADR 0001 / 0004)
+InboundOrder ..> Warehouse : <<soft ref>> warehouseId
+InboundOrder ..> Supplier : <<soft ref>> supplierCode
+InboundOrderLine ..> Item : <<soft ref>> sku
+StockLevel ..> Warehouse : <<soft ref>> warehouseId
+StockLevel ..> Location : <<soft ref>> locationId
+StockLevel ..> Item : <<soft ref>> sku
+OutboundOrder ..> Warehouse : <<soft ref>> warehouseId
+OutboundOrder ..> Customer : <<soft ref>> customerCode
+PickTask ..> StockReservation : <<soft ref>> reservationId
+
+note bottom of pkg_shared
+  <b>Audited Convention:</b> All classes stereotyped <<audited>>
+  (UserAccount, Warehouse, Zone, Location, LocationType, StorageClass,
+  Uom, ItemCategory, Item, ItemUom, Supplier, ItemSupplier, Customer,
+  CustomerAddress, InboundOrder, Asn, CycleCount, ReplenishmentRule,
+  ReplenishmentTask, OutboundOrder, OutboundCartonType, OutboundPackingSession)
+  inherit the 5 audit & optimistic-lock fields of <b>Audited</b>.
+end note
+
+legend bottom
+  |= UML 2.5 Notation |= Meaning in WMS Architecture |
+  | ──▷  (Solid hollow triangle) | Generalization / Inheritance (e.g., Audited, DomainEvent) |
+  | ╌╌▷  (Dashed hollow triangle) | Interface Realization (Hexagonal Adapter implements Port) |
+  | ◆──  (Filled diamond) | Composition (Aggregate root owns child lifecycle, e.g., Order ◆── OrderLine) |
+  | ◇──  (Hollow diamond) | Aggregation (Shared grouping, e.g., PickWave ◇── OutboundOrder) |
+  | ──>  (Solid arrow) | Intra-module association or service-to-port dependency |
+  | ╌╌>  (Dashed arrow) | Cross-module public facade call (index.ts) or <<soft ref>> (no cross-schema SQL FK) |
+  | Dashed box <<planned>> | Architectural scaffold reserved per ADR 0013 (shipping, carriers, ERP, EDI) |
+endlegend
+
+@enduml

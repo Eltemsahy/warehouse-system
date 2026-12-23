@@ -1,0 +1,336 @@
+@startuml WMS_Clean_Use_Case_Diagram
+' ============================================================================
+' Warehouse & Logistics Management System (WMS) — Zero-Overlap UML 2.5 Diagram
+' Uses Graphviz obstacle-avoiding splines (NO ortho) + strict 4-column ranks
+' ============================================================================
+
+left to right direction
+scale max 2400 width
+
+skinparam backgroundColor #FFFFFF
+skinparam actorStyle stickman
+skinparam shadowing false
+skinparam roundcorner 10
+skinparam nodesep 34
+skinparam ranksep 145
+skinparam padding 6
+skinparam defaultFontName "Segoe UI"
+
+skinparam title {
+  FontSize 18
+  FontColor #0F172A
+  FontStyle bold
+}
+
+skinparam header {
+  FontSize 11
+  FontColor #475569
+}
+
+skinparam actor {
+  BackgroundColor #F8FAFC
+  BorderColor #1E293B
+  BorderThickness 1.8
+  FontColor #0F172A
+  FontSize 11
+  StereotypeFontColor #475569
+  StereotypeFontSize 10
+}
+
+skinparam usecase {
+  BackgroundColor #FFFFFF
+  BorderColor #1E293B
+  BorderThickness 1.6
+  FontColor #0F172A
+  FontSize 11
+  ArrowColor #334155
+  ArrowFontSize 10
+  ArrowFontColor #0F172A
+}
+
+skinparam usecase<<crosscut>> {
+  BackgroundColor #EEF2FF
+  BorderColor #4338CA
+  BorderStyle dashed
+}
+
+skinparam rectangle {
+  BackgroundColor #FFFFFF
+  BorderColor #0F172A
+  BorderThickness 2.2
+  FontColor #0F172A
+  FontSize 13
+  FontStyle bold
+}
+
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #4338CA
+  FontColor #1E293B
+  FontSize 10
+}
+
+skinparam legend {
+  BackgroundColor #F8FAFC
+  BorderColor #334155
+  FontSize 10
+  FontColor #0F172A
+}
+
+header University Database Systems Project • 7 Internal RBAC Actors • 3 External / Automated Actors • 6 Subsystems • Zero-Overlap Layout
+title Warehouse & Logistics Management System (WMS) — UML 2.5 Use Case Diagram
+
+' ============================================================================
+' COLUMN 1 (FAR LEFT): PRIMARY INTERNAL RBAC ACTORS
+' Note: 1-dash (-[hidden]> and <|- ) keeps all 8 actors in ONE vertical column!
+' ============================================================================
+actor "Internal WMS User\n(All 7 RBAC Roles)" as A_USER <<abstract>> #E2E8F0
+actor "System Administrator\n(ADMIN)" as A_ADMIN #E0E7FF
+actor "Warehouse Manager\n(WAREHOUSE_MANAGER)" as A_WHM #CCFBF1
+actor "Receiver\n(RECEIVER)" as A_RCV #E0F2FE
+actor "Inventory Controller\n(INVENTORY_CONTROLLER)" as A_INV #D1FAE5
+actor "Putaway Operator\n(PUTAWAY_OPERATOR)" as A_PUT #DCFCE7
+actor "Order Picker\n(PICKER)" as A_PICK #FCE7F3
+actor "Packer / Shipping Clerk\n(PACKER)" as A_PACK #FFEDD5
+
+' RBAC Generalization (ADMIN specializes WH_MGR; all roles specialize Internal User)
+A_USER <|- A_WHM
+A_WHM  <|- A_ADMIN
+A_USER <|- A_RCV
+A_USER <|- A_INV
+A_USER <|- A_PUT
+A_USER <|- A_PICK
+A_USER <|- A_PACK
+
+' Strict top-to-bottom vertical stacking in Column 1 (1-dash = same rank!)
+A_USER  -[hidden]> A_ADMIN
+A_ADMIN -[hidden]> A_WHM
+A_WHM   -[hidden]> A_RCV
+A_RCV   -[hidden]> A_INV
+A_INV   -[hidden]> A_PUT
+A_PUT   -[hidden]> A_PICK
+A_PICK  -[hidden]> A_PACK
+
+' ============================================================================
+' COLUMNS 2 & 3 (CENTER): SYSTEM BOUNDARY & 6 SUBSYSTEMS
+' ============================================================================
+rectangle "<<system>> Warehouse & Logistics Management System (WMS)" as WMS {
+
+  ' --- 1. Identity, Access & Auditing ---
+  rectangle "1. Identity, Access & Auditing" as PKG_IDN #EEF2FF {
+    usecase "Sign In / Sign Out & Change Password\n(Opaque Session)" as UC_AUTH
+    usecase "Manage User Accounts & Reset Credentials" as UC_USERS
+    usecase "Assign Roles & Per-Warehouse Access Grants" as UC_ROLES
+    usecase "View Tamper-Proof Audit Log" as UC_AUDIT_VIEW
+
+    usecase "Verify Warehouse RBAC & Write\nAppend-Only Audit Log" as UC_RBAC_AUDIT <<crosscut>>
+
+    note bottom of UC_RBAC_AUDIT
+      <b>Cross-Cutting Security & Audit Rule:</b>
+      All mutating use cases across Subsystems 1–6
+      <<include>> "Verify Warehouse RBAC & Write
+      Append-Only Audit Log".
+    end note
+
+    UC_AUTH  -[hidden]> UC_USERS
+    UC_USERS -[hidden]> UC_ROLES
+    UC_ROLES -[hidden]> UC_AUDIT_VIEW
+
+    UC_USERS .[#4338CA].> UC_RBAC_AUDIT : <<include>>
+    UC_ROLES .[#4338CA].> UC_RBAC_AUDIT : <<include>>
+  }
+
+  ' --- 2. Warehouse & Location Management ---
+  rectangle "2. Warehouse & Location Management" as PKG_LOC #F0FDFA {
+    usecase "Manage Warehouses, Location Types & Storage Classes" as UC_WH
+    usecase "Configure Functional Zones & Storage Bins\n(Block / Unblock / Retire)" as UC_BINS
+
+    UC_WH -[hidden]> UC_BINS
+  }
+
+  ' --- 3. Product Catalog & Trading Partners ---
+  rectangle "3. Product Catalog & Trading Partners" as PKG_CAT #FFFBEB {
+    usecase "Manage Items (SKUs), Categories, UoMs & Barcodes" as UC_ITEMS
+    usecase "Manage Suppliers & Item-Supplier Links" as UC_SUP
+    usecase "Manage Customers & Shipping/Billing Addresses" as UC_CUST
+    usecase "Scan & Resolve Unit Barcode (to Base UoM)" as UC_SCAN
+
+    UC_ITEMS -[hidden]> UC_SUP
+    UC_SUP   -[hidden]> UC_CUST
+    UC_CUST  -[hidden]> UC_SCAN
+  }
+
+  ' --- 4. Inbound Logistics (Orders & ASNs) ---
+  rectangle "4. Inbound Logistics (Orders & ASNs)" as PKG_INB #F0F9FF {
+    usecase "Create & Manage Inbound Orders (PO / Transfer)" as UC_INB_ORD
+    usecase "Announce & Track Advance Ship Notices (ASNs)" as UC_ASN
+    usecase "Inspect Expected Inbound Orders & ASNs" as UC_INB_INSP
+
+    UC_INB_ORD -[hidden]> UC_ASN
+    UC_ASN     -[hidden]> UC_INB_INSP
+  }
+
+  ' --- 5. Inventory Ledger, Cycle Counts & Replenishment ---
+  rectangle "5. Inventory Ledger, Cycle Counts & Replenishment" as PKG_INV #ECFDF5 {
+    usecase "Query Stock Balances &\nAvailable-to-Promise (ATP) Stock" as UC_BAL
+    usecase "Record Stock Adjustment" as UC_ADJ
+    usecase "Execute Intra-Warehouse Bin Transfer" as UC_XFER
+    usecase "Complete / Cancel Replenishment Transfer Task" as UC_REPL_TASK
+    usecase "Start & Submit Blind Cycle Count" as UC_CC_START
+    usecase "Approve / Reject Cycle Count Variance\n(Dual-User Control)" as UC_CC_APP
+    usecase "Configure & Evaluate Min/Max\nReplenishment Rules" as UC_REPL_RULE
+
+    usecase "Append Movement Ledger & Update\nCached Balance Atomically" as UC_LEDGER
+    usecase "Require Second-User Variance Approval" as UC_CC_VAR
+    usecase "Reject Count as Stale" as UC_CC_STALE
+    usecase "Run Nightly Ledger vs. Cached\nBalance Reconciliation" as UC_RECON
+    usecase "Relay Transactional Outbox Domain Events" as UC_OUTBOX
+
+    ' Column 2 vertical stack (1-dash!)
+    UC_BAL       -[hidden]> UC_ADJ
+    UC_ADJ       -[hidden]> UC_XFER
+    UC_XFER      -[hidden]> UC_REPL_TASK
+    UC_REPL_TASK -[hidden]> UC_CC_START
+    UC_CC_START  -[hidden]> UC_CC_APP
+    UC_CC_APP    -[hidden]> UC_REPL_RULE
+
+    ' Column 3 vertical stack (1-dash!) + Column 2->3 horizontal placement (2-dash!)
+    UC_LEDGER   -[hidden]> UC_CC_VAR
+    UC_CC_VAR   -[hidden]> UC_CC_STALE
+    UC_CC_STALE -[hidden]> UC_RECON
+    UC_RECON    -[hidden]> UC_OUTBOX
+    UC_CC_APP    -[hidden]-> UC_RECON
+    UC_REPL_RULE -[hidden]-> UC_OUTBOX
+
+    UC_ADJ       .[#047857].> UC_LEDGER : <<include>>
+    UC_XFER      .[#047857].> UC_LEDGER : <<include>>
+    UC_REPL_TASK .[#047857].> UC_LEDGER : <<include>>
+
+    UC_CC_START <.[#BE123C]. UC_CC_VAR   : <<extend>>\n[counted != expected]
+    UC_CC_START <.[#BE123C]. UC_CC_STALE : <<extend>>\n[snapshot stale]
+  }
+
+  ' --- 6. Outbound Fulfillment (Orders, Waves, Packing & Shipping) ---
+  rectangle "6. Outbound Fulfillment (Orders, Waves, Packing & Shipping)" as PKG_OUT #FFF1F2 {
+    usecase "Create Sales Order &\nPlace/Release Order Holds" as UC_SO
+    usecase "Allocate Stock Reservations for Sales Order" as UC_ALLOC
+    usecase "Release Pick Wave & Generate\nBin-Sorted Pick Tasks" as UC_WAVE
+    usecase "Confirm Pick Task" as UC_PICK
+    usecase "Pack & Verify Cartons /\nClose Packing Session" as UC_PACK
+    usecase "Dispatch Shipment\n(Record Carrier & Tracking)" as UC_SHIP
+
+    usecase "Reserve Available Bin Stock" as UC_RES
+    usecase "Mark Order Backordered" as UC_BO
+    usecase "Mark Remainder Backordered &\nRelease Unused Reservation" as UC_SHORT
+    usecase "Consume Stock Reservation &\nPost ISSUE Movement" as UC_ISSUE
+
+    ' Column 2 vertical stack (1-dash!)
+    UC_SO    -[hidden]> UC_ALLOC
+    UC_ALLOC -[hidden]> UC_WAVE
+    UC_WAVE  -[hidden]> UC_PICK
+    UC_PICK  -[hidden]> UC_PACK
+    UC_PACK  -[hidden]> UC_SHIP
+
+    ' Column 3 vertical stack (1-dash!)
+    UC_RES   -[hidden]> UC_BO
+    UC_BO    -[hidden]> UC_SHORT
+    UC_SHORT -[hidden]> UC_ISSUE
+
+    UC_ALLOC .[#334155].> UC_RES   : <<include>>
+    UC_ALLOC <.[#BE123C]. UC_BO    : <<extend>>\n[insufficient stock]
+    UC_PICK  <.[#BE123C]. UC_SHORT : <<extend>>\n[short pick]
+    UC_PACK  .[#334155].> UC_ISSUE : <<include>>
+  }
+
+  ' Vertical top-to-bottom stacking of Subsystems 1 -> 2 -> 3 -> 4 -> 5 -> 6 (1-dash!)
+  UC_AUDIT_VIEW -[hidden]> UC_WH
+  UC_BINS       -[hidden]> UC_ITEMS
+  UC_SCAN       -[hidden]> UC_INB_ORD
+  UC_INB_INSP   -[hidden]> UC_BAL
+  UC_REPL_RULE  -[hidden]> UC_SO
+}
+
+' ============================================================================
+' COLUMN 4 (FAR RIGHT): SECONDARY / EXTERNAL & AUTOMATED ACTORS
+' ============================================================================
+actor "Supplier / Vendor\n(External)" as A_SUP #FEF3C7
+actor "System Scheduler /\nBackground Worker\n(Automated)" as A_SCHED #CCFBF1
+actor "Customer\n(External)" as A_CUST #FCE7F3
+
+A_SUP   -[hidden]> A_SCHED
+A_SCHED -[hidden]> A_CUST
+
+' ============================================================================
+' COLOR-CODED ACTOR ASSOCIATIONS (2-DASH = LEFT->RIGHT INTO COLUMN 2)
+' ============================================================================
+
+' Shared across all 7 internal roles via Internal WMS User (catalog.read & inventory.read)
+A_USER -[#1E293B]- UC_AUTH
+A_USER -[#1E293B]- UC_SCAN
+A_USER -[#1E293B]- UC_BAL
+
+' 1. System Administrator (ADMIN-exclusive governance; inherits WH_MGR operational UCs)
+A_ADMIN -[#3730A3]- UC_USERS
+A_ADMIN -[#3730A3]- UC_ROLES
+A_ADMIN -[#3730A3]- UC_AUDIT_VIEW
+A_ADMIN -[#3730A3]- UC_WH
+A_ADMIN -[#3730A3]- UC_ITEMS
+A_ADMIN -[#3730A3]- UC_SUP
+A_ADMIN -[#3730A3]- UC_CUST
+
+' 2. Warehouse Manager (Operational management; also inherited by ADMIN)
+A_WHM -[#0F766E]- UC_BINS
+A_WHM -[#0F766E]- UC_INB_ORD
+A_WHM -[#0F766E]- UC_ASN
+A_WHM -[#0F766E]- UC_INB_INSP
+A_WHM -[#0F766E]- UC_ADJ
+A_WHM -[#0F766E]- UC_XFER
+A_WHM -[#0F766E]- UC_CC_START
+A_WHM -[#0F766E]- UC_CC_APP
+A_WHM -[#0F766E]- UC_REPL_RULE
+A_WHM -[#0F766E]- UC_SO
+A_WHM -[#0F766E]- UC_ALLOC
+A_WHM -[#0F766E]- UC_WAVE
+A_WHM -[#0F766E]- UC_SHIP
+
+' 3. Receiver
+A_RCV -[#0369A1]- UC_INB_INSP
+
+' 4. Inventory Controller
+A_INV -[#047857]- UC_ADJ
+A_INV -[#047857]- UC_XFER
+A_INV -[#047857]- UC_REPL_TASK
+A_INV -[#047857]- UC_CC_START
+A_INV -[#047857]- UC_CC_APP
+
+' 5. Putaway Operator
+A_PUT -[#15803D]- UC_XFER
+A_PUT -[#15803D]- UC_REPL_TASK
+
+' 6. Order Picker
+A_PICK -[#9D174D]- UC_PICK
+
+' 7. Packer / Shipping Clerk
+A_PACK -[#9A3412]- UC_PACK
+A_PACK -[#9A3412]- UC_SHIP
+
+' Right-Side External & Automated Actors (3-dash from Col 2 -> Col 4; 2-dash from Col 3 -> Col 4)
+UC_SUP    -[#B45309]-- A_SUP
+UC_ASN    -[#B45309]-- A_SUP
+
+UC_RECON  -[#0D9488]-  A_SCHED
+UC_OUTBOX -[#0D9488]-  A_SCHED
+
+UC_CUST   -[#BE185D]-- A_CUST
+UC_SO     -[#BE185D]-- A_CUST
+UC_SHIP   -[#BE185D]-- A_CUST
+
+legend bottom
+  |= Notation |= UML 2.5 Meaning in WMS |
+  |  Child --|> Parent  | Actor Generalization: All 7 roles inherit Internal User UCs; ADMIN also inherits all Warehouse Manager UCs |
+  |  Solid Line ( — )  | Actor-to-Use-Case Association (color-coded by actor) |
+  |  Base ..> Included : <<include>>  | Mandatory sub-step executed every time the base use case runs |
+  |  Base <.. Extension : <<extend>> [cond]  | Conditional behavior triggered only when [cond] holds |
+endlegend
+
+@enduml
