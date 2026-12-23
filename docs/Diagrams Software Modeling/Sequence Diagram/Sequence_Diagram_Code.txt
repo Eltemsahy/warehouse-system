@@ -1,0 +1,312 @@
+@startuml WMS_End_To_End_Sequence_Diagram
+' ============================================================================
+' Warehouse & Logistics Management System (WMS) — UML 2.5 Sequence Diagram
+' End-to-End Request Pipeline, ACID Ledger, Inbound, Cycle Count & Outbound
+' ============================================================================
+
+scale max 2200 width
+autonumber "<b>[00]"
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam roundcorner 8
+skinparam maxMessageSize 210
+skinparam ParticipantPadding 16
+skinparam BoxPadding 10
+skinparam responseMessageBelowArrow true
+skinparam sequenceMessageAlign left
+skinparam defaultFontName "Segoe UI"
+
+skinparam title {
+  FontSize 18
+  FontColor #0F172A
+  FontStyle bold
+}
+
+skinparam header {
+  FontSize 11
+  FontColor #475569
+}
+
+skinparam sequence {
+  ArrowColor #1E293B
+  ArrowThickness 1.4
+  LifeLineBorderColor #475569
+  LifeLineBackgroundColor #F8FAFC
+  ActivationBackgroundColor #DBEAFE
+  ActivationBorderColor #1D4ED8
+
+  ParticipantBackgroundColor #FFFFFF
+  ParticipantBorderColor #1E293B
+  ParticipantBorderThickness 1.6
+  ParticipantFontColor #0F172A
+  ParticipantFontSize 11
+  ParticipantFontStyle bold
+
+  ActorBorderColor #0F172A
+  ActorBackgroundColor #E2E8F0
+  ActorFontColor #0F172A
+  ActorFontSize 11
+  ActorFontStyle bold
+
+  DatabaseBackgroundColor #FEF3C7
+  DatabaseBorderColor #B45309
+  DatabaseFontColor #0F172A
+
+  DividerBackgroundColor #0F172A
+  DividerBorderColor #0F172A
+  DividerFontColor #FFFFFF
+  DividerFontSize 12
+  DividerFontStyle bold
+
+  GroupBackgroundColor #F8FAFC
+  GroupBorderColor #334155
+  GroupBorderThickness 1.4
+  GroupHeaderFontColor #0F172A
+  GroupFontSize 11
+}
+
+skinparam note {
+  BackgroundColor #FFFBEB
+  BorderColor #D97706
+  FontColor #1E293B
+  FontSize 10
+}
+
+header University Database Systems Project • Express 5 Modular Monolith & PostgreSQL 16 (7 Isolated Schemas)
+title Warehouse & Logistics Management System (WMS) — End-to-End UML 2.5 Sequence Diagram
+
+' ============================================================================
+' LIFELINES GROUPED BY ARCHITECTURAL LAYER (4 BOXES, 8 LIFELINES)
+' ============================================================================
+box "1. Actors & Client UI" #F8FAFC
+  actor "Warehouse Staff\n(Admin / Mgr /\nPicker / Packer)" as Staff
+  participant "React Web GUI /\nScanner Client\n(apps/web-admin)" as UI
+end box
+
+box "2. Express 5 Request Pipeline (apps/api)" #EEF2FF
+  participant "Security & Audit MW\n(protect() • RBAC •\nRequestContext)" as AuthMW
+  participant "Idempotency MW\n(SHA-256 Replay\n24h Cache)" as IdempMW
+end box
+
+box "3. Domain Modules (Hexagonal Services)" #ECFDF5
+  participant "Inbound & Outbound\nServices\n(Orders • Waves • Pack)" as OrderSvc
+  participant "Inventory & Catalog\nServices\n(Ledger • CycleCount)" as InvSvc
+end box
+
+box "4. Persistence & Background Jobs" #FFFBEB
+  database "PostgreSQL 16\n(7 Schemas • 53 Tables •\nTriggers & Constraints)" as DB
+  control "Background Workers\n(OutboxRelay •\nNightly LedgerAuditor)" as Worker
+end box
+
+' ============================================================================
+' PHASE 1: AUTHENTICATION, RBAC & IDEMPOTENCY PIPELINE
+' ============================================================================
+== Phase 1: Sign-In, Fail-Closed RBAC & Safe Network Retry Pipeline (identity & platform) ==
+
+Staff -> UI : Enter username & password
+activate UI
+UI -> AuthMW : POST /identity/login
+activate AuthMW
+AuthMW -> DB : Check login_attempt lockout (<5 fails/15m),\nverify scrypt hash in identity.credential,\ninsert SHA-256 token digest in identity.session
+activate DB
+DB --> AuthMW : Session valid + roles & user_warehouse_access
+deactivate DB
+AuthMW --> UI : 200 OK (Opaque Bearer token + X-Request-Id)
+deactivate AuthMW
+UI --> Staff : Open Warehouse Console
+deactivate UI
+
+note over AuthMW, IdempMW
+  <b>Cross-Cutting Guard on Every Subsequent Mutation (Phases 2–4):</b>
+  1. <b>AuthMW:</b> Validates active SHA-256 session in DB, required role permission (access-rules.ts), and warehouse grant (401/403 on failure).
+  2. <b>IdempMW:</b> Hashes (method + URL + sorted JSON) under (Idempotency-Key, user_id) in platform.idempotency_key:
+     • Duplicate network retry -> immediately replays stored 2xx/4xx JSON with <i>Idempotent-Replayed: true</i> (zero double-writes).
+     • New key -> claims row, executes use case, stores response, and AuthMW appends actor/action/requestId to <i>platform.audit_log</i>.
+end note
+
+' ============================================================================
+' PHASE 2: INBOUND PURCHASE ORDER & SUPPLIER ASN WORKFLOW
+' ============================================================================
+== Phase 2: Master-Data Validation, Inbound Order & Supplier ASN (locations, catalog & inbound) ==
+
+Staff -> UI : Create PO & Announce Supplier ASN
+activate UI
+UI -> AuthMW : POST /inbound/warehouses/:whId/orders (+ /asns)\n[Bearer Token, Idempotency-Key]
+activate AuthMW
+AuthMW -> IdempMW : Authorized Actor & Warehouse Context
+activate IdempMW
+IdempMW -> OrderSvc : createOrder() & announceAsn()
+activate OrderSvc
+
+OrderSvc -> InvSvc : Validate active Warehouse, Supplier, SKUs\n& UoM qtyInBase via public module facades
+activate InvSvc
+InvSvc -> DB : SELECT from locations.warehouse & catalog.item/item_uom
+activate DB
+DB --> InvSvc : Master data active & pack factor resolved
+deactivate DB
+InvSvc --> OrderSvc : Validated (soft references verified without cross-schema FKs)
+deactivate InvSvc
+
+group ACID Transaction [Inbound Order + Append-Only ASN + Optimistic Lock]
+  OrderSvc -> DB : BEGIN;\nINSERT inbound.inbound_order (IB-00000001, freeze expected_base_qty);\nINSERT inbound.asn (AS-00000001) & asn_line (trigger verifies SKU/UoM);\nUPDATE inbound_order SET status='ARRIVING', version=version+1;\nCOMMIT;
+  activate DB
+  DB --> OrderSvc : Committed Order (ARRIVING) & ASN (ANNOUNCED)
+  deactivate DB
+end
+
+OrderSvc --> IdempMW : Result.ok(AsnDetails)
+deactivate OrderSvc
+IdempMW -> DB : Store idempotency response & append platform.audit_log
+activate DB
+DB --> IdempMW : Recorded
+deactivate DB
+IdempMW --> AuthMW : 201 Created
+deactivate IdempMW
+AuthMW --> UI : 201 Created (JSON + X-Request-Id)
+deactivate AuthMW
+UI --> Staff : Display Inbound Order & Incoming ASN
+deactivate UI
+
+' ============================================================================
+' PHASE 3: INVENTORY LEDGER, BLIND CYCLE COUNTS & REPLENISHMENT
+' ============================================================================
+== Phase 3: Append-Only Stock Ledger, Blind Cycle Counts & Replenishment (inventory) ==
+
+Staff -> UI : Submit Bin Transfer (or Stock Adjustment)
+activate UI
+UI -> AuthMW : POST /inventory/warehouses/:whId/transfers
+activate AuthMW
+AuthMW -> IdempMW : Authorized (inventory.transfer)
+activate IdempMW
+IdempMW -> InvSvc : transferStock(whId, sku, fromBin, toBin, qty)
+activate InvSvc
+
+InvSvc -> InvSvc : Enforce RULE-04: Destination (IN) must be ACTIVE & AVAILABLE;\nSource (OUT) need only exist (allows draining BLOCKED/retired bins)
+
+group ACID Transaction [PgStockLedger.append — Deadlock-Free & Zero Negative Stock]
+  InvSvc -> DB : BEGIN;\n1. Sort keys lexicographically by (warehouse_id, sku, location_id) & lock;\n2. INSERT event (inventory.StockTransferred) into platform.outbox;\n3. INSERT TRANSFER_OUT (-qty) & TRANSFER_IN (+qty) in stock_movements;\n4. UPDATE inventory.stock_levels (CHECK quantity >= 0, version + 1)\n   & assert on_hand >= active stock_reservations;
+  activate DB
+  alt Sufficient Unreserved Stock (quantity >= active_reserved)
+    DB --> InvSvc : COMMIT (Ledger & Cached Balance updated atomically)
+  else Overdraft or Reserved Stock Violation (SQLSTATE 23514 / Rule Error)
+    DB --> InvSvc : ROLLBACK (InsufficientStockError -> HTTP 422)
+  end
+  deactivate DB
+end
+
+InvSvc --> IdempMW : Transfer Result
+deactivate InvSvc
+IdempMW --> AuthMW : HTTP 200 OK (or 422 Unprocessable Entity)
+deactivate IdempMW
+AuthMW --> UI : Response JSON
+deactivate AuthMW
+UI --> Staff : Updated Bin Balances
+deactivate UI
+
+group Blind Cycle Count Dual-User Approval (025_inventory_cycle_counts.sql)
+  Staff -> UI : Counter starts & submits blind count (expected qty hidden while COUNTING)
+  UI -> InvSvc : POST .../cycle-counts -> POST .../submit (captures stock snapshot_version)
+  alt Variance == 0
+    InvSvc -> DB : Mark cycle_count status = 'COMPLETED'
+  else Variance != 0 (Requires Second Authorized User)
+    InvSvc -> DB : Mark status = 'PENDING_APPROVAL'
+    Staff -> UI : Second User (Manager) reviews & clicks Approve
+    UI -> InvSvc : POST .../cycle-counts/:id/approve (version)
+    InvSvc -> DB : BEGIN; Verify CHECK (approved_by <> submitted_by)\n& verify stock_levels.version == snapshot_version (else mark STALE);\nAppend ADJUSTMENT movement & update stock_levels; COMMIT;
+    DB --> UI : 200 OK (APPROVED & Stock Reconciled)
+  end
+end
+
+' ============================================================================
+' PHASE 4: OUTBOUND FULFILLMENT (ORDER -> ALLOCATE -> WAVE PICK -> PACK -> SHIP)
+' ============================================================================
+== Phase 4: Outbound Order Allocation, Wave Picking, Carton Packing & Dispatch (outbound) ==
+
+Staff -> UI : Create Sales Order & Allocate Stock
+activate UI
+UI -> OrderSvc : POST /outbound/warehouses/:whId/orders -> POST .../allocate
+activate OrderSvc
+OrderSvc -> InvSvc : Reserve available stock across pickable bins (code order)
+activate InvSvc
+InvSvc -> DB : Lock stock_levels, compute (on_hand - active_reserved),\nINSERT ACTIVE rows into inventory.stock_reservations
+activate DB
+DB --> InvSvc : Reservations created
+deactivate DB
+InvSvc --> OrderSvc : Allocation outcome
+deactivate InvSvc
+
+alt All Order Lines Fully Reserved
+  OrderSvc -> DB : UPDATE sales_order SET status='ALLOCATED' + append order_status_history
+else Partial Stock Available
+  OrderSvc -> DB : UPDATE sales_order SET status='BACKORDERED' (retry after replenishment)
+end
+OrderSvc --> UI : 200 OK (Order Status & Allocations)
+deactivate OrderSvc
+deactivate UI
+
+Staff -> UI : Release Pick Wave & Picker Confirms Bin Picks (Scans Barcode)
+activate UI
+UI -> InvSvc : GET /catalog/barcodes/:barcode -> resolves canonical SKU, UoM & qtyInBase
+UI -> OrderSvc : POST .../waves (WV-00000001) -> POST .../waves/:wv/tasks/:id/confirm
+activate OrderSvc
+group Shared ACID Transaction [Confirm Pick — Stock Stays Reserved Until Pack Close!]
+  OrderSvc -> DB : BEGIN; Update pick_task & wave;\nTrim/release unused reservation on short-pick (remainder backordered);\nKeep picked qty RESERVED (no ISSUE posted yet); Save idempotency; COMMIT;
+  activate DB
+  DB --> OrderSvc : Pick Confirmed (Order -> PICKED)
+  deactivate DB
+end
+OrderSvc --> UI : 200 OK
+deactivate OrderSvc
+deactivate UI
+
+Staff -> UI : Packer Verifies Cartons, Closes Packing Session & Dispatches Shipment
+activate UI
+UI -> OrderSvc : POST .../packing-sessions -> add cartons -> POST .../close
+activate OrderSvc
+group ACID Transaction [Verify Cartons, Consume Reservations & Post ISSUE Movements]
+  OrderSvc -> InvSvc : settleReservation() for each picked task
+  activate InvSvc
+  InvSvc -> DB : BEGIN; Verify carton base quantities == picked quantities;\nUPDATE stock_reservations SET status='CONSUMED';\nINSERT ISSUE (-qty) into stock_movements & decrement stock_levels;\nINSERT StockAdjusted into platform.outbox;\nFreeze pack_session='CLOSED' (triggers lock cartons) & order='PACKED'; COMMIT;
+  activate DB
+  DB --> InvSvc : Reservations Settled & Stock Issued
+  deactivate DB
+  InvSvc --> OrderSvc : Pack Session Closed
+  deactivate InvSvc
+end
+UI -> OrderSvc : POST .../orders/:no/ship (carrier, tracking)
+OrderSvc -> DB : INSERT immutable outbound.shipment & UPDATE sales_order SET status='SHIPPED'
+OrderSvc --> UI : 200 OK (Order SHIPPED)
+deactivate OrderSvc
+UI --> Staff : Shipment Dispatched Confirmation
+deactivate UI
+
+' ============================================================================
+' PHASE 5: ASYNCHRONOUS OUTBOX RELAY & NIGHTLY LEDGER RECONCILIATION
+' ============================================================================
+== Phase 5: Reliable Event Outbox Relay & Nightly Ledger Reconciliation (shared/jobs) ==
+
+loop Polling Interval [At-Least-Once Transactional Outbox Relay]
+  Worker -> DB : BEGIN; SELECT * FROM platform.outbox\nWHERE published_at IS NULL AND next_attempt_at <= now()\nFOR UPDATE SKIP LOCKED;
+  activate Worker
+  activate DB
+  DB --> Worker : Pending Domain Events (StockAdjusted, StockTransferred)
+  alt Subscriber Succeeds
+    Worker -> DB : UPDATE platform.outbox SET published_at = now(); COMMIT;
+  else Delivery Fails (Exponential Backoff; Dead-Letter After 8 Attempts)
+    Worker -> DB : Increment attempts (or move to platform.outbox_dead_letter); COMMIT;
+  end
+  deactivate DB
+  deactivate Worker
+end
+
+loop Nightly at 02:00 UTC (or `npm run check:ledger`) [Single-Snapshot Audit]
+  Worker -> DB : SELECT ... FROM (SUM(quantity_delta) FROM stock_movements GROUP BY wh, sku, loc) m\nFULL OUTER JOIN inventory.stock_levels l USING (warehouse_id, sku, location_id)\nWHERE COALESCE(m.ledger_sum, 0) <> COALESCE(l.quantity, 0);
+  activate Worker
+  activate DB
+  DB --> Worker : 0 Discrepancy Rows (Books 100% Balanced; ERROR alert if > 0)
+  deactivate DB
+  deactivate Worker
+end
+
+@enduml
