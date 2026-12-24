@@ -51,7 +51,8 @@ For the build status against the implementation plan, and the design decisions b
 
 ## Requirements
 
-- Node.js 20.19 or newer (the frontend toolchain needs it; CI and the Docker image currently use Node 20)
+- Node.js 20.19 or newer for backend work
+- Node.js 24.15 or newer for frontend work (the frontend toolchain requires Node.js 24 or a jsdom-compatible Node.js 22/26+ release)
 - npm
 - PostgreSQL 16 or newer, installed locally or run through Docker (Docker is optional)
 
