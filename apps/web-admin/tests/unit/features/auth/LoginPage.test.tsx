@@ -2,9 +2,9 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
-import { ApiError } from '../../api/client'
-import { AuthContext, type AuthContextValue } from '../../auth/auth-context'
-import { LoginPage } from './LoginPage'
+import { ApiError } from '../../../../src/api/client'
+import { AuthContext, type AuthContextValue } from '../../../../src/auth/auth-context'
+import { LoginPage } from '../../../../src/features/auth/LoginPage'
 
 function renderLogin(loginImpl: AuthContextValue['login']) {
   const value: AuthContextValue = {

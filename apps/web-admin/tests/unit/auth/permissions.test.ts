@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { can, PERMISSIONS } from './permissions'
+import { can, PERMISSIONS } from '../../../src/auth/permissions'
 
 describe('can()', () => {
   it('returns false when access is missing or permission is absent', () => {

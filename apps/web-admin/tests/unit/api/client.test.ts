@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, apiRequest, configureApiAuth, encodeSeg } from './client'
+import { ApiError, apiRequest, configureApiAuth, encodeSeg } from '../../../src/api/client'
 
 function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), {

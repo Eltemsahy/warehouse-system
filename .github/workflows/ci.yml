@@ -39,6 +39,8 @@ jobs:
           cache-dependency-path: apps/web-admin/package-lock.json
       - run: npm ci
       - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
       - run: npm run build
 
   # Every test, including the Postgres contract suites, against a real database.

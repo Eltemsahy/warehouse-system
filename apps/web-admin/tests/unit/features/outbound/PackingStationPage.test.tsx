@@ -2,12 +2,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { OutboundOrderDetails } from '../../api/endpoints/outbound'
-import { AuthContext, type AuthContextValue } from '../../auth/auth-context'
-import { PERMISSIONS } from '../../auth/permissions'
-import { ToastProvider } from '../../components/ui/ToastProvider'
-import { WarehouseContext, type WarehouseContextValue } from '../../warehouse/warehouse-context'
-import { PackingStationPage } from './PackingStationPage'
+import type { OutboundOrderDetails } from '../../../../src/api/endpoints/outbound'
+import { AuthContext, type AuthContextValue } from '../../../../src/auth/auth-context'
+import { PERMISSIONS } from '../../../../src/auth/permissions'
+import { ToastProvider } from '../../../../src/components/ui/ToastProvider'
+import {
+  WarehouseContext,
+  type WarehouseContextValue,
+} from '../../../../src/warehouse/warehouse-context'
+import { PackingStationPage } from '../../../../src/features/outbound/PackingStationPage'
 
 const WH_ID = '00000000-0000-0000-0000-000000000001'
 const ORDER_NO = 'SO-1001'

@@ -182,6 +182,10 @@ npm start
 ```bash
 npm run web:install
 npm run web:dev     # usually http://localhost:5173
+npm run web:build
+npm run web:lint
+npm --prefix apps/web-admin run typecheck
+npm --prefix apps/web-admin test
 ```
 
 Or work inside the folder directly: `cd apps/web-admin`, then `npm install` and `npm run dev`.

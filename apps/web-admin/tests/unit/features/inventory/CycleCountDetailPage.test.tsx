@@ -2,12 +2,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { type CycleCountView } from '../../api/endpoints/inventory'
-import { AuthContext, type AuthContextValue } from '../../auth/auth-context'
-import { PERMISSIONS } from '../../auth/permissions'
-import { ToastProvider } from '../../components/ui/ToastProvider'
-import { WarehouseContext, type WarehouseContextValue } from '../../warehouse/warehouse-context'
-import { CycleCountDetailPage } from './CycleCountDetailPage'
+import { type CycleCountView } from '../../../../src/api/endpoints/inventory'
+import { AuthContext, type AuthContextValue } from '../../../../src/auth/auth-context'
+import { PERMISSIONS } from '../../../../src/auth/permissions'
+import { ToastProvider } from '../../../../src/components/ui/ToastProvider'
+import {
+  WarehouseContext,
+  type WarehouseContextValue,
+} from '../../../../src/warehouse/warehouse-context'
+import { CycleCountDetailPage } from '../../../../src/features/inventory/CycleCountDetailPage'
 
 const WH_ID = '00000000-0000-0000-0000-000000000001'
 const COUNT_ID = '11111111-1111-1111-1111-111111111111'
